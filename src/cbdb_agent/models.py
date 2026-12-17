@@ -1291,6 +1291,26 @@ RESOURCE_SPECS["entry_code_type_rel"] = ResourceSpec(
 )
 
 
+# MERGED_PERSON_DATA (API.md 9.14; upstream MergedPersonCreateHandler/DeleteHandler):
+# the record that person `c_merged_from_personid` was merged into `c_personid`. CBDB's
+# own API reads it to redirect a query for the retired id to the survivor, so a row
+# here is visible to every user - hence global reference data, although it is keyed
+# like a person sub-resource (person_id = the survivor). Create and delete only, both
+# direct and proposal; there is no update and no /api/v2/get, so the create response
+# is the only sighting. The server does no existence check on the merged-from id (it
+# is meant to be gone from BIOG_MAIN). Modelled 2026-12-17 for the 消歧表 merges;
+# see src/cbdb_agent/person_merge.py.
+RESOURCE_SPECS["merged_person"] = ResourceSpec(
+    key="merged_person",
+    create_aliases=frozenset({"merged-person", "merged_person", "merged_person_data", "mergedperson"}),
+    update_aliases=frozenset(),
+    delete_aliases=frozenset({"merged-person", "merged_person", "merged_person_data", "mergedperson"}),
+    pk_fields=("c_personid", "c_merged_from_personid"),
+    create_fields=frozenset({"c_personid", "c_merged_from_personid", "c_notes", "c_source", "c_pages"}),
+    is_global_reference_data=True,
+)
+
+
 # Where a cross-proposal `{"ref": "<proposal id>"}` may appear, and what it may
 # point at: {resource key: {field: the resource key the value must come from}}.
 #

@@ -40,7 +40,8 @@ venv/
 Thumbs.db
 
 # Claude Code local runtime state
-.claude/
+.claude/*
+!.claude/skills/
 
 # The user's own scratch file: raw pasted source material and task notes for
 # whatever is in flight. Unpublished person data, and nothing the repo needs.

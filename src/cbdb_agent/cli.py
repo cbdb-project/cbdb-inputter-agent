@@ -527,6 +527,223 @@ def cmd_check_mirrors(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _load_duplicates_sheet(path: str, sheet: str):
+    """The 消歧表 layout: RA, date, reason, notes, person1 (kept), person2, ...
+    Returns (header, [(group_id, row_values, person_ids)])."""
+    import openpyxl  # requirements-dev: only this command reads a workbook
+    ws = openpyxl.load_workbook(path, read_only=True)[sheet]
+    rows = list(ws.iter_rows(values_only=True))
+    out = []
+    for i, r in enumerate(rows[1:], start=2):
+        ids = [x for x in r[4:] if isinstance(x, int) and not isinstance(x, bool)]
+        out.append((f"r{i}", list(r), ids))
+    return list(rows[0]), out
+
+
+def _overlap_clusters(groups):
+    """Rows that share a person id are one person: they become one group, kept
+    under the smallest id of all of them (the user's rule for ids on several rows),
+    led by the first of those rows. Returns {lead: (keeper, merged, reason, members)}."""
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    first_row = {}
+    for gid, _, ids in groups:
+        for pid in ids:
+            if pid in first_row:
+                parent[find(gid)] = find(first_row[pid])
+            else:
+                first_row[pid] = gid
+    order = {gid: i for i, (gid, _, _) in enumerate(groups)}
+    members = {}
+    for gid, _, ids in groups:
+        if ids:
+            members.setdefault(find(gid), []).append(gid)
+    rows = {gid: (row, ids) for gid, row, ids in groups}
+    out = {}
+    for gids in members.values():
+        if len(gids) < 2:
+            continue
+        gids.sort(key=order.get)
+        allids = sorted({pid for g in gids for pid in rows[g][1]})
+        reasons = []
+        for g in gids:
+            r = str(rows[g][0][2] or "").strip()
+            if r and r not in reasons:
+                reasons.append(r)
+        out[gids[0]] = (allids[0], allids[1:], "；".join(reasons), gids)
+    return out
+
+
+def _join_overlapping_rows(groups):
+    """{gid: lead} for every row folded into a multi-row group (the lead included)."""
+    return {g: lead for lead, (_, _, _, gids) in _overlap_clusters(groups).items() for g in gids}
+
+
+def _indexed_snapshot(db_path):
+    """The snapshot copied into memory with the person-column indexes it lacks
+    (without them one group's plan is a dozen full scans). The file stays read-only."""
+    import sqlite3
+    from .person_merge import Snapshot
+    src = open_snapshot(db_path)
+    mem = sqlite3.connect(":memory:")
+    src.backup(mem)
+    src.close()
+    for table, col in (
+        ("ALTNAME_DATA", "c_personid"), ("BIOG_ADDR_DATA", "c_personid"),
+        ("ENTRY_DATA", "c_personid"), ("ENTRY_DATA", "c_kin_id"), ("ENTRY_DATA", "c_assoc_id"),
+        ("STATUS_DATA", "c_personid"), ("BIOG_TEXT_DATA", "c_personid"),
+        ("BIOG_SOURCE_DATA", "c_personid"), ("KIN_DATA", "c_personid"), ("KIN_DATA", "c_kin_id"),
+        ("ASSOC_DATA", "c_personid"), ("ASSOC_DATA", "c_assoc_id"), ("ASSOC_DATA", "c_kin_id"),
+        ("ASSOC_DATA", "c_assoc_kin_id"), ("ASSOC_DATA", "c_tertiary_personid"),
+        ("ASSOC_DATA", "c_assoc_claimer_id"), ("POSTED_TO_OFFICE_DATA", "c_personid"),
+        ("POSTED_TO_ADDR_DATA", "c_personid"), ("EVENTS_DATA", "c_personid"),
+        ("BIOG_INST_DATA", "c_personid"), ("MERGED_PERSON_DATA", "c_merged_from_personid"),
+    ):
+        mem.execute(f"create index ix_{table}_{col} on {table}({col})")
+    return Snapshot(mem)
+
+
+def cmd_merge_duplicates(args: argparse.Namespace) -> int:
+    from .person_merge import link_groups, plan_group
+    from . import person_merge_run as runner
+
+    header, groups = _load_duplicates_sheet(args.sheet, args.sheet_name)
+    db_path = ensure_snapshot(allow_download=False, progress=print)
+    if db_path is None:
+        print("No CBDB snapshot available; the merge planner needs one.", file=sys.stderr)
+        return EXIT_CONFIG_ERROR
+    print(f"Planning from {db_path} (age {snapshot_age_days(db_path):.1f} days)…")
+    snap = _indexed_snapshot(db_path)
+    joined = _join_overlapping_rows(groups)
+    plans = {}
+    for gid, row, ids in groups:
+        if len(ids) < 2 or gid in joined:
+            continue
+        plan = plan_group(snap, ids[0], ids[1:], str(row[2] or "").strip())
+        plans[gid] = plan
+    for lead, (keeper, merged, reason, members) in _overlap_clusters(groups).items():
+        plan = plan_group(snap, keeper, merged, reason)
+        plan.notes.insert(0, f"id 出現在消歧表的多行中（{', '.join(members)}）：併為一組，合併到最小 id {keeper}")
+        plans[lead] = plan
+    build = Path("data/build") / args.case
+    build.mkdir(parents=True, exist_ok=True)
+    # groups the user has ruled are one person despite different names; kept in the
+    # build directory so a resumed run after a reboot still knows
+    confirmed_path = build / "confirmed-same-person.json"
+    confirmed = json.loads(confirmed_path.read_text(encoding="utf-8")) if confirmed_path.is_file() else []
+    for gid in (args.confirm_same_person or "").split(","):
+        if gid.strip() and gid.strip() not in confirmed:
+            confirmed.append(gid.strip())
+    confirmed_path.write_text(json.dumps(confirmed, ensure_ascii=False), encoding="utf-8")
+    for gid in confirmed:
+        plan = plans.get(gid)
+        if plan is None:
+            continue
+        names = [d for d in plan.doubts if d.startswith("姓名不同")]
+        if names:
+            plan.doubts = [d for d in plan.doubts if d not in names]
+            plan.notes.append("用戶確認為同一人：" + "；".join(n.removeprefix("姓名不同：") for n in names))
+    link_groups(snap, plans)
+    state_path = build / "state.json"
+    print(f"{len(plans)} group(s); {sum(1 for p in plans.values() if p.doubts)} with doubts; "
+          f"{sum(1 for p in plans.values() if p.deferred)} deferred (linked to another group); "
+          f"{sum(len(p.ops) for p in plans.values() if not p.doubts and not p.deferred)} write(s) planned.")
+
+    if not args.plan_only:
+        try:
+            config = load_config(args.env)
+        except ConfigError as exc:
+            print(f"Configuration error: {exc}", file=sys.stderr)
+            return EXIT_CONFIG_ERROR
+        if config.dry_run:
+            # a dry run answers "success" to every write, which would walk the state
+            # file through all phases without anything having happened
+            print("merge-duplicates writes for real or not at all: .env has CBDB_DRY_RUN=true. "
+                  "Use --plan-only to look, or unlock the production gate in .env.", file=sys.stderr)
+            return EXIT_CONFIG_ERROR
+        client = HttpClient(config, AuditLog(config.local_audit_log_dir))
+        api = MutationApi(client)
+        submit_args = ["submit"] + (["--env", args.env] if args.env else [])
+        try:
+            run_plans = plans
+            if args.only:
+                wanted = set(args.only.split(","))
+                run_plans = {g: p for g, p in plans.items() if g in wanted}
+            runner.run(run_plans, client=client, api=api, repo=Path("."), state_path=state_path,
+                       stop_file=build / "STOP",
+                       batch_prefix=f"{args.batch_date}-{args.case}",
+                       submit=lambda path: main(submit_args + ["--staging", path]),
+                       chunk_size=args.chunk, limit=args.limit)
+        except runner.HaltRun as exc:
+            print(f"HALTED: {exc}", file=sys.stderr)
+            _write_merge_report(args, header, groups, plans, state_path)
+            return EXIT_SUBMISSION_FAILURES
+    _write_merge_report(args, header, groups, plans, state_path)
+    return EXIT_OK
+
+
+def _write_merge_report(args, header, groups, plans, state_path: Path) -> None:
+    if not args.report:
+        return
+    import openpyxl
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+    wb = openpyxl.Workbook()
+    done = wb.active
+    done.title = "已處理"
+    doubt = wb.create_sheet("有疑問")
+    pending = doubt  # the user asked for two sheets: anything not done is a question
+    for ws in (done, doubt):
+        ws.append(header)
+    joined = _join_overlapping_rows(groups)
+    for gid, row, ids in groups:
+        lead = joined.get(gid, gid)
+        st = state.get(lead, {})
+        plan = plans.get(lead)
+        if st.get("plan"):
+            from .person_merge_run import plan_from_json
+            plan = plan_from_json(st["plan"])
+        status = st.get("status")
+        out = list(row)
+        while len(out) < 4:
+            out.append(None)
+        lines = []
+        if plan is None:
+            lines.append("此行人物 id 少於兩個，無法合併")
+            target = doubt
+        elif plan.doubts:
+            lines += plan.doubts
+            target = doubt
+        elif plan.deferred and status in (None, "planned"):
+            lines.append(plan.deferred)
+            target = pending
+        elif status == "verified":
+            target = done
+            lines += plan.notes
+            gone = [m for m in plan.merged if m not in plan.absent]
+            lines.append(f"已合併入 {plan.keeper}（MERGED_PERSON_DATA 已建"
+                         + (f"，{', '.join(map(str, gone))} 已軟刪除" if gone else "") + "）")
+        elif status in (None, "planned"):
+            target = pending
+            lines.append("尚未執行（本輪未跑到）")
+            lines += plan.notes
+        else:
+            target = doubt
+            lines.append(f"狀態 {status}")
+            lines += st.get("problems", [])
+        note = "\n".join(lines)
+        out[3] = (str(out[3]) + "\n" + note) if out[3] else note
+        target.append(out)
+    wb.save(args.report)
+    print(f"Report written to {args.report}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m cbdb_agent")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -599,6 +816,25 @@ def build_parser() -> argparse.ArgumentParser:
     check_mirrors.add_argument("--staging", required=True)
     check_mirrors.add_argument("--env", default=None)
     check_mirrors.set_defaults(func=cmd_check_mirrors)
+
+    merge = subparsers.add_parser(
+        "merge-duplicates",
+        help="Merge the duplicate persons listed in a 消歧表 (duplicates sheet)",
+    )
+    merge.add_argument("--sheet", required=True, help="The workbook holding the 消歧表")
+    merge.add_argument("--sheet-name", default="duplicates")
+    merge.add_argument("--case", required=True, help="Case id: names data/build/<case>/ and the batches")
+    merge.add_argument("--batch-date", required=True, help="YYYY-MM-DD prefix for the batch ids")
+    merge.add_argument("--confirm-same-person", default=None,
+                       help="Comma-separated group ids the user ruled are one person despite different names "
+                            "(remembered in data/build/<case>/confirmed-same-person.json)")
+    merge.add_argument("--plan-only", action="store_true", help="Plan and report, write nothing")
+    merge.add_argument("--limit", type=int, default=None, help="Run at most this many groups")
+    merge.add_argument("--only", default=None, help="Comma-separated group ids (r<row>) to run")
+    merge.add_argument("--chunk", type=int, default=20, help="Groups per phase batch")
+    merge.add_argument("--report", default=None, help="Write the 已處理/有疑問 workbook here")
+    merge.add_argument("--env", default=None)
+    merge.set_defaults(func=cmd_merge_duplicates)
 
     return parser
 

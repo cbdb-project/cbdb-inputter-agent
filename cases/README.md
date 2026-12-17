@@ -33,6 +33,7 @@ See AGENTS.md, "Where code goes", for the rule that separates a case from a tool
 | [wang-anshi-nianpu](wang-anshi-nianpu/) | 7 (2026-10-06 … 2026-10-07) | **complete** — titles 72223/72224, main batch 74/74 in production, verified; 王安石's 報寧 temple is its own institution 4012 (the 945 alias was undone) | `cases/wang-anshi-nianpu/README.md` |
 | [jiangsu-yiwenzhi](jiangsu-yiwenzhi/) | 2 (2026-11-18) | **complete** — 66769's title record (via the newly modelled `text-entity`) and 63 citation page numbers in production, verified | `docs/04` §20 |
 | [recommendation-entry-codes](recommendation-entry-codes/) | 6 (2026-11-19 … 2026-11-20) | **complete** — entry codes 350–352 linked to their entry types, 《寧志備考》 as TEXT_CODES 72269 with its compiler 560105, and 565838's source and texts carried to 560105, all in production, verified | `docs/04` §21–22 |
+| [difangzhi-duplicates](difangzhi-duplicates/) | 166, one per phase per chunk (2026-12-17) | 982 groups merged and verified live; 95 deferred to a newer snapshot; the rest are questions for a human | `docs/02` §*person merge through the API* |
 
 ## Writing a case README
 
