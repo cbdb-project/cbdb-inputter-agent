@@ -16,7 +16,7 @@ the user made on 2026-12-17:
 
 No code of its own: the tool is `python -m cbdb_agent merge-duplicates`
 (`src/cbdb_agent/person_merge.py`, `person_merge_run.py`), the reasoning is in `docs/02`
-(2026-12-17), and the method is the user-level skill `cbdb-person-merge`.
+(2026-12-17), and the method is the project skill `.claude/skills/cbdb-person-merge`.
 
 ## Batches
 

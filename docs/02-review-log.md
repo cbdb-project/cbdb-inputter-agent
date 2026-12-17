@@ -3361,7 +3361,7 @@ redundant (phase B, only for groups whose A fully succeeded), soft-delete the me
 person and write MERGED_PERSON_DATA with the sheet's reason (phase C, only after B).
 `merged_person` is now modelled (create/delete; global reference data). Planner:
 `person_merge.py`; resumable executor: `person_merge_run.py`; CLI `merge-duplicates`.
-The method is written up as the user-level skill `cbdb-person-merge`.
+The method is written up as the project skill `.claude/skills/cbdb-person-merge` (moved from user level the same day).
 
 Snapshot use: the planner needs raw rows, which only the weekly snapshot has, so each
 group is gated by a live read immediately before writing (key fingerprints per category
