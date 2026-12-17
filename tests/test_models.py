@@ -313,6 +313,7 @@ def test_the_global_reference_data_inventory():
         "text_entity_aggregate",   # 2026-11-18, the 江蘇藝文志 (66769) correction
         "entry_codes",             # 2026-11-19, upstream 407a4e02
         "entry_code_type_rel",     # 2026-11-20, upstream a9fb97a5
+        "merged_person",           # 2026-12-17, the 消歧表 merges
     }
 
 

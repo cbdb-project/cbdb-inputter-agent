@@ -3347,3 +3347,86 @@ text-key check too. Left: the client refuses `" 08 "`, which the server would tr
 (the stricter direction); docs/10 and docs/11 are about `office`, still unreadable.
 
 ### codex pass — no defects found
+
+## 2026-12-17 — person merge through the API (`merged-person`, `merge-duplicates`)
+
+The user asked for every group of a 消歧表 (the 地方志人物志 duplicates sheet, 1,344
+groups) to be verified and merged in production, with person1 kept as listed (even when
+it is not the smaller id) and nothing written into notes about the merge. There is no
+merge endpoint, so a merge is expressed as ordinary writes, following the centre's own
+SQL merge (`MergePreviewController::buildSqlPreview` upstream) and the training
+recordings (cbdb-qa-lab transcript-13, 84–119): copy what the merged person has and the
+keeper lacks (phase A), delete the merged person's rows and any keeper row a copy makes
+redundant (phase B, only for groups whose A fully succeeded), soft-delete the merged
+person and write MERGED_PERSON_DATA with the sheet's reason (phase C, only after B).
+`merged_person` is now modelled (create/delete; global reference data). Planner:
+`person_merge.py`; resumable executor: `person_merge_run.py`; CLI `merge-duplicates`.
+The method is written up as the user-level skill `cbdb-person-merge`.
+
+Snapshot use: the planner needs raw rows, which only the weekly snapshot has, so each
+group is gated by a live read immediately before writing (key fingerprints per category
+from `/cbdbapi/person`, plus the live value of every field an update overwrites). Found
+on the way: **the weekly snapshot omits soft-deleted persons and all their rows**, so a
+person2 "missing" from it is either a 404 or a `<待删除>` record that may still carry
+rows. On the user's instruction such ids get only a MERGED_PERSON_DATA row, and only when
+the live read shows no rows left; otherwise they are a doubt.
+
+Stoppable and resumable (the user's requirement): state per group in
+`data/build/<case>/state.json`, plan stored when a group starts, op-by-op live
+reconciliation of interrupted phases on restart, a `STOP` file for a clean stop. Used
+four times during the run (to roll in fixes), each resuming correctly.
+
+### Review-agent pass — 2 high, 7 medium; all fixed before the full run
+
+High: relations between groups (241 rows link a person in one group to a merged id in
+another; now one group per linked cluster runs and the rest are deferred to a newer
+snapshot), and the rewrite of an already-planned create located by matching its
+description (now a direct reference). Medium: keeper provenance overwritten by the
+merged row (keeper now wins, merged only fills blanks); updates computed from snapshot
+values (now checked live); resume skipped A_done/B_done groups and dry-run walked state
+forward (both fixed; the command refuses dry-run); primary-key collisions on copies (next
+free `c_sequence`, else doubt); orphan relations detected per person instead of per row;
+merged ids that survive earlier merges (doubt); a stale `results.json` could be read
+(must be newer than the submit).
+
+### codex pass — 2 high, 1 medium; fixed (run stopped and resumed to apply)
+
+Reconciliation counted any row at the target key as a landed create (now its contents
+must match); a group could advance with results missing for some proposals (now every
+submitted id needs a result); events/social-institution rows are invisible to the live
+check (such groups are now doubts).
+
+### Pilot
+
+5 groups (r4 姚奭, r5, r6, r572 裴眘 with an orphan kin re-point, r87 金賁亨 with three
+merged records), 80 writes, all verified live, including the kin code rule (keeper's
+次子 kept over the merged record's 子).
+
+### Server behaviour seen
+
+`altnames` update answers 409 "此別名經括號格式正規化後，會與現有同類型別名重複" when the
+person's aliases need tidying, for any field; provenance fills are therefore not sent for
+aliases. Those groups stop at A_partial (copies landed, nothing deleted) and are listed
+for a person.
+
+### 2026-12-17 — the merge run, outcome and what it taught
+
+The run finished the same day: 982 groups verified, 12,054 writes in 166 batches.
+Four interruptions (two read timeouts, one dropped connection, one 500) each halted a
+batch as designed; each time the restart reconciled the halted ops against the live
+server and sent only what had not landed. Lessons now in the planner or the skill:
+
+* The user's rule: an id on several rows folds those rows into one group kept under the
+  smallest id (`cli._overlap_clusters`). A user ruling that a name-mismatch group is one
+  person is kept in `data/build/<case>/confirmed-same-person.json`
+  (`--confirm-same-person`) so a restart still knows.
+* Copying a kinship row onto person1 and re-pointing the other person's orphan reverse
+  row are the same relationship. Whichever is sent second gets 409 (create) or 404
+  (delete), and reconciliation counts both as applied. It is harmless, but it costs a
+  partial group and one more restart.
+* A kinship create whose reverse row already exists with different content gets 409
+  `對面對應記錄已有不同內容`. Person1 already held the relationship; the more detailed
+  existing row was kept and the copy dropped (r1001).
+* The server folds variant characters on write (淸畬 is stored as 清畬). Verification now
+  compares aliases after `normalize_name`, whose variant table gained 淸/清 and a few
+  similar pairs.
