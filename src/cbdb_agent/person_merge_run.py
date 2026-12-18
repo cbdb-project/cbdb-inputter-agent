@@ -274,7 +274,7 @@ def op_applied(api, client, plan: GroupPlan, op, posting_budget: dict) -> bool:
         return True
     if op.resource == "postings" and op.operation == "create":
         office = str(pk["c_office_id"])
-        need = max(1, len(op.changes.get("c_addr") or []))
+        need = 1  # one display row per posting, whatever its addresses (sqlPostings)
         if posting_budget.get(office, 0) >= need:
             posting_budget[office] -= need
             return True

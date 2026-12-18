@@ -3509,3 +3509,54 @@ row for a posting with two address rows (one of them outside the ADDRESSES cache
 an entry repeated once per entry type of its code — so the drift check stops such a group
 on every pass (r51, r54 of ming-collections-reports). Not loosened: the same counts are
 the reconciliation budget for posting creates, where undercounting would re-send a write.
+
+## 2026-12-18 (evening) — merge checks made to match how `/cbdbapi/person` renders a person
+
+The last groups of the Ming-collections report showed that four of the planner's checks
+were wrong. The first two of these stopped a group on every pass:
+
+* **Postings.** Upstream `CbdbApiController::sqlPostings` returns one row per
+  POSTED_TO_OFFICE_DATA row, with its address as a `LIMIT 1` subquery, and drops a
+  posting whose office is missing from OFFICE_CODES (an INNER JOIN). The fingerprint
+  counted one row per address, so a posting with two addresses never matched (129901's
+  432876). Both sides now count postings the way the display does. The posting-create
+  reconciliation budget changes with them: one display row per create, where before a
+  two-address create needed two. Under the old count, reconciling a landed two-address
+  create would have found it "not applied" and sent it again.
+* **Entries.** `sqlEntries` LEFT JOINs ENTRY_CODE_TYPE_REL, so a code with two entry
+  types shows every row twice (67048's code 173). The live count is now divided by the
+  number of distinct types the code's rows carry.
+* **ASSOC kin columns.** The server writes the forward person's id into both kin columns
+  of every association mirror row. So the mirror of the merged person's own association
+  looked like someone else's row naming them, which "cannot be re-pointed" (485916's
+  association with 12087). Such mirrors go when the merged person's row is deleted, and
+  no longer count.
+* **Events / social institutions** made a group a doubt even when only the keeper had
+  them. The keeper's rows are never touched, so now only the merged person's rows count
+  (113188/33395).
+* `--confirm-same-person` now also clears the dynasty-gap and index-year doubts. Those
+  are questions of identity, which is what the user confirms.
+
+Tests: `tests/test_person_merge_checks.py` (7 tests; the tool had none). The full suite
+passed (1111). Used in production the same evening, on all eight groups. Every drift
+check passed and every group was verified.
+
+**Minor, not fixed:** the chunk counter is taken from `state.json`, which a resumed group
+does not update. So the run after a resume reused batch id `c0015`. The batch runner
+archived the second one as `…-attempt2`, so nothing was lost, but ids should not repeat.
+
+**Review (codex exec), and what was done about it.** Both findings held:
+* *High:* a row counted as a mirror if its code matched a reverse code — or any code,
+  when the code table names no reverse. So another person's independent row to the
+  merged person with the same code could slip through as a "mirror" and be left
+  pointing at a retired id. A mirror now has to match one of the merged person's own
+  rows exactly: a code the table names as the reverse (none named → no mirror), the
+  merged person in both kin columns, the same text title and first year. Each own row
+  accounts for one mirror at most.
+* *Medium:* the entry count was rounded up when the displayed rows were not a whole
+  number of copies, which could make an inconsistent display match a plan. Such a count
+  is now kept under a marker key, so it can never equal a plan and the group stops.
+Four tests added (11 in the file). A mutation run that removes each new condition
+fails the matching test. Full suite: 1115 passed.
+The groups merged earlier the same evening were all clear under the stricter rule:
+485916's only kin-column reference was the exact mirror of its own association with 12087.

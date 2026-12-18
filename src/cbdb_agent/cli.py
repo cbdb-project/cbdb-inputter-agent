@@ -72,6 +72,10 @@ from .staging import (
 
 # Distinct exit codes so a caller/CI script can tell "nothing was attempted" apart
 # from "some records failed at the server" (docs/01-implementation-plan.md section 7).
+# Doubts about whether the records are one person, which a user's
+# --confirm-same-person answers; every other doubt is about how to merge them.
+IDENTITY_DOUBTS = ("姓名不同", "朝代相距過遠", "指數年相差")
+
 EXIT_OK = 0
 EXIT_LOAD_ERROR = 2          # couldn't read/parse the input/staging file
 EXIT_VALIDATION_ERROR = 3    # structural error - nothing was submitted
@@ -668,10 +672,11 @@ def cmd_merge_duplicates(args: argparse.Namespace) -> int:
             plan = plans.get(gid)
             if plan is None:
                 continue
-            names = [d for d in plan.doubts if d.startswith("姓名不同")]
+            # whether these are one man is exactly what the user has confirmed
+            names = [d for d in plan.doubts if d.startswith(IDENTITY_DOUBTS)]
             if names:
                 plan.doubts = [d for d in plan.doubts if d not in names]
-                plan.notes.append("用戶確認為同一人：" + "；".join(n.removeprefix("姓名不同：") for n in names))
+                plan.notes.append("用戶確認為同一人：" + "；".join(names))
         # A group already merged and verified is history, not a neighbour to wait
         # for: with live rows, what it changed is already in what the others see.
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
@@ -879,7 +884,8 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--case", required=True, help="Case id: names data/build/<case>/ and the batches")
     merge.add_argument("--batch-date", required=True, help="YYYY-MM-DD prefix for the batch ids")
     merge.add_argument("--confirm-same-person", default=None,
-                       help="Comma-separated group ids the user ruled are one person despite different names "
+                       help="Comma-separated group ids the user ruled are one person despite different names, "
+                            "dynasties or index years "
                             "(remembered in data/build/<case>/confirmed-same-person.json)")
     merge.add_argument("--plan-only", action="store_true", help="Plan and report, write nothing")
     merge.add_argument("--limit", type=int, default=None, help="Run at most this many groups")

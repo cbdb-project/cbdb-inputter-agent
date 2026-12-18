@@ -169,6 +169,13 @@ class Snapshot:
         self._assoc_rev = {r[0]: {x for x in r[1:] if x} for r in conn.execute(
             "select c_assoc_code, c_assoc_pair, c_assoc_pair2 from ASSOC_CODES")}
 
+    def office_exists(self, office_id) -> bool:
+        """In OFFICE_CODES (the snapshot's: an office created since reads as absent,
+        which can only make a fingerprint differ, never hide a difference)."""
+        if not hasattr(self, "_offices"):
+            self._offices = {r[0] for r in self.db.execute("select c_office_id from OFFICE_CODES")}
+        return office_id in self._offices
+
     def rows(self, table: str, where: str, args: tuple) -> list[dict]:
         return [dict(r) for r in self.db.execute(f"select * from {table} where {where}", args)]
 
@@ -392,9 +399,11 @@ def fingerprint_from_rows(snap: Snapshot, person: dict, rows: dict[str, list[dic
     fp["entries"] = Counter((_s(r["c_entry_code"]), _yr(r["c_year"])) for r in rows["entries"])
     posts = Counter()
     for r in rows["postings"]:
-        for a in (sorted(r["addrs"]) or [""]):
-            # office only: the live display blanks an address missing from the
-            # derived ADDRESSES cache, so the address is not comparable there
+        # As /cbdbapi/person shows them (CbdbApiController::sqlPostings): one row per
+        # POSTED_TO_OFFICE_DATA row however many addresses it has (the address is a
+        # LIMIT 1 subquery), and none for an office missing from OFFICE_CODES (an
+        # INNER JOIN). Keyed by office only: that one address is arbitrary.
+        if snap.office_exists(r["c_office_id"]):
             posts[(_s(r["c_office_id"]),)] += 1
     fp["postings"] = posts
     fp["statuses"] = Counter((_s(r["c_status_code"]),) for r in rows["statuses"])
@@ -425,7 +434,24 @@ def fingerprint_from_live(body: dict) -> dict:
     }
     fp["aliases"] = Counter((_s(r.get("AliasTypeId")), _s(r.get("AliasName"))) for r in _items(p.get("PersonAliases"), "Alias"))
     fp["addresses"] = Counter((_s(r.get("AddrTypeId")), _s(r.get("AddrId"))) for r in _items(p.get("PersonAddresses"), "Address"))
-    fp["entries"] = Counter((_s(r.get("EntryCodeId")), _yr(_int_or(r.get("RuShiYear")))) for r in _items(p.get("PersonEntryInfo"), "Entry"))
+    # sqlEntries LEFT JOINs ENTRY_CODE_TYPE_REL, so every entry row is shown once per
+    # entry type its code has: divide by that multiplicity, which is the number of
+    # distinct types the rows of that code carry.
+    entries = _items(p.get("PersonEntryInfo"), "Entry")
+    types: dict[str, set] = {}
+    for r in entries:
+        types.setdefault(_s(r.get("EntryCodeId")), set()).add(_s(r.get("EntryTypeId")))
+    shown = Counter((_s(r.get("EntryCodeId")), _yr(_int_or(r.get("RuShiYear")))) for r in entries)
+    entries_fp: Counter = Counter()
+    for k, n in shown.items():
+        mult = max(1, len(types[k[0]]))
+        if n % mult:
+            # not a whole number of copies: the display is not what this reading of
+            # it assumes, so make it differ from any plan rather than round it to one
+            entries_fp[("?",) + k] += n
+        else:
+            entries_fp[k] += n // mult
+    fp["entries"] = entries_fp
     fp["postings"] = Counter((_s(r.get("OfficeId")),) for r in _items(p.get("PersonPostings"), "Posting"))
     fp["statuses"] = Counter((_s(r.get("StatusId")),) for r in _items(p.get("PersonSocialStatus"), "SocialStatus"))
     fp["kinship"] = Counter((_s(r.get("KinPersonId")), _s(r.get("KinCode"))) for r in _items(p.get("PersonKinshipInfo"), "Kinship"))
@@ -506,7 +532,8 @@ def plan_group(snap: Snapshot, keeper: int, merged: list[int], reason: str) -> G
         _incoming_refs(snap, plan, pid, group, mrows, current)
 
         for res in ("events", "social_institutions"):
-            if mrows[res] or krows[res]:
+            # only rows the merge would move: the keeper's own are never touched
+            if mrows[res]:
                 plan.doubts.append(f"{res} 記錄無法經線上讀取核對（drift 檢查看不到），需人工處理")
         for res, rows in mrows.items():
             for r2 in rows:
@@ -805,10 +832,46 @@ def _incoming_refs(snap: Snapshot, plan: GroupPlan, pid: int, group: set, mrows,
             _repoint_orphan(plan, "associations", "c_assoc_id", r, pid, current)
     for table, cols in (("ASSOC_DATA", ("c_kin_id", "c_assoc_kin_id", "c_tertiary_personid", "c_assoc_claimer_id")),
                         ("ENTRY_DATA", ("c_kin_id", "c_assoc_id"))):
+        mirrors = _own_assoc_mirrors(snap, pid, mrows["associations"]) if table == "ASSOC_DATA" else set()
         for c in cols:
-            n = snap.db.execute(f"select count(*) from {table} where {c}=? and c_personid<>?", (pid, pid)).fetchone()[0]
+            refs = snap.rows(table, f"{c}=? and c_personid<>?", (pid, pid))
+            if c in ("c_kin_id", "c_assoc_kin_id"):
+                # The server writes the forward person's id into both kin columns of
+                # every association mirror row. A mirror of one of pid's own rows goes
+                # when that row is deleted, so it is not a reference left behind.
+                refs = [r for r in refs if _assoc_key(r) not in mirrors]
+            n = len(refs)
             if n:
                 plan.doubts.append(f"{table}.{c} 有 {n} 條其他人的記錄指向 {pid}，無法經 API 改指")
+
+
+def _assoc_key(r: dict) -> tuple:
+    return tuple(r.get(k) for k in ("c_personid", "c_assoc_id", "c_assoc_code", "c_kin_id",
+                                    "c_assoc_kin_id", "c_text_title", "c_assoc_first_year"))
+
+
+def _own_assoc_mirrors(snap: Snapshot, pid: int, own: list[dict]) -> set[tuple]:
+    """Keys of the rows that are the server's mirrors of pid's own association rows.
+
+    A mirror of pid -> X (code c) is X's row with c_assoc_id = pid, a code the code
+    table names as c's reverse (no guessing when it names none), pid in both kin
+    columns (RelationshipMirrorService writes the forward person there), and the same
+    text title and first year. Each own row accounts for at most one mirror, so a
+    second, independent row of X's to pid still counts as a reference."""
+    found: set[tuple] = set()
+    for o in own:
+        rev = snap._assoc_rev.get(o["c_assoc_code"], set())
+        if not rev:
+            continue
+        for r in snap.rows("ASSOC_DATA", "c_personid=? and c_assoc_id=?", (o["c_assoc_id"], pid)):
+            k = _assoc_key(r)
+            if (k not in found and r["c_assoc_code"] in rev and r.get("c_kin_id") == pid
+                    and r.get("c_assoc_kin_id") == pid
+                    and r.get("c_text_title") == o.get("c_text_title")
+                    and r.get("c_assoc_first_year") == o.get("c_assoc_first_year")):
+                found.add(k)
+                break
+    return found
 
 
 def plans_to_ops_by_phase(plans: Iterable[GroupPlan]) -> dict[str, list[tuple[GroupPlan, Op]]]:
