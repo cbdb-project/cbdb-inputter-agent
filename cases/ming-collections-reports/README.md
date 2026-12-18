@@ -58,9 +58,14 @@ Batches: `2026-12-18-ming-collections-reports-c0001…c0009-{A,B,C}`, then
   fixes, not decisions (`docs/02`, 2026-12-18 evening). Item 50 also gained a 北流縣丞
   posting for 33432 (source 弘治《徽州府志》 5861, 卷八), read from 「改廣西北流縣」
   after 江安縣丞.
-* **Result: all 167 groups closed.** 163 were merged and verified, and 4 had already been
-  merged by others. Of the 7 error items, everything was done except the conflict notes of
-  Q-27750-254464, which were left out (no provisional notes in public data).
+* **Result: all 171 items done.** All 167 groups are closed: 163 merged and verified, 4
+  already merged by others. All 7 error items are done. Q-27750-254464, revised with the user
+  (batch `…-tang`): no "identity undetermined" wording. Instead, a factual note on 唐吉祥's
+  three conflicting roster relations (祖 達甫, 父 能, 母 方氏) saying what the roster and the
+  epitaph each state, and that both lines go back to 唐清之 254462 (since item 51 also 唐潤's
+  father). The 父 唐中 relation gained the epitaph as its source (梧岡集 6788, 卷八).
+  曾祖 and 妻 were left alone, since they do not conflict. The mirror check found all four
+  reverse rows blank; they were read back in step.
 * **Feedback to the project:** `CBDB報送_2026-12-17_給CBDB_feedback.xlsx`, next to the
   report. It is a copy with two added sheets: 處理完成 (171 items, item 49 partial) and
-  未處理 (item 49's conflict notes, with the reason).
+  未處理 (empty).
