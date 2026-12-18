@@ -112,6 +112,10 @@ _KNOWN_READ_ONLY_PATHS = (
     "/api/code/addr",
     "/api/name",
     "/cbdbapi/person",
+    # MCP (API.md 14.6): JSON-RPC over POST, read-only tools only (SELECT/WITH SQL
+    # against the server's table allowlist). Needs a token with the mcp:read
+    # ability and has its own 120/min budget. Reached only through mcp_read.py.
+    "/api/mcp",
     # Undocumented legacy dumps, used only as the no-snapshot fallback for office
     # type hierarchy (AGENTS.md rule 1). Listed so _check_mutating_flag covers them
     # too - the fail-closed guard is only as complete as this tuple.

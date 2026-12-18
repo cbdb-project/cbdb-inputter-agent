@@ -67,7 +67,7 @@ BIOG_MAIN：只補 keeper 的空欄（生、卒、floruit、index year/addr、�
 ## 四、執行流程（可隨時停、隨時續，可分批）
 
 ```
-# 1. 只規劃（讀最新週快照；幾秒鐘）。報表兩個 sheet：已處理／有疑問（--plan-only 也會按 state.json 出報表）
+# 1. 只規劃（人物資料經 MCP 線上讀取 prod 原始行，代碼表用週快照；數分鐘）。報表兩個 sheet：已處理／有疑問（--plan-only 也會按 state.json 出報表）
 python -m cbdb_agent merge-duplicates --sheet <xlsx> --case <case-id> --batch-date YYYY-MM-DD --plan-only --report <out.xlsx>
 # 2. 解鎖寫入：.env 設 CBDB_DRY_RUN=false、CBDB_CONFIRM_PROD=<CBDB_API_BASE_URL 原值>
 #    （.env 優先於環境變數，只能改 .env；本命令在 dry-run 下拒絕執行，因為 dry-run 會把狀態推進卻什麼都沒寫）
@@ -91,7 +91,7 @@ python -m cbdb_agent merge-duplicates --sheet <xlsx> --case <case-id> --batch-da
 
 ## 五、審查後補上的規則（2026-12-17 review）
 
-- **組間相連**：A 組的人與 B 組被合併者有親屬/社會關係時，兩組不能用同一份快照規劃。每個相連群只跑第一組，其餘標「延後」（報表「未處理」），等新的週快照反映第一組結果後再規劃。
+- **組間相連**：A 組的人與 B 組被合併者有親屬/社會關係時，兩組不能用同一份資料規劃。每個相連群只跑第一組，其餘標「延後」。**自 2026-12-18 起預設線上規劃**（`mcp_read.py`，`POST /api/mcp`）：每輪跑完重新線上讀取再規劃，延後組在下一輪就跑（`--max-passes`，預設 5），不必等新快照。`--snapshot-only` 才回到舊行為（等新週快照）。已 verified 的組不再算作相連對象。被 drift 檢查擋下（未寫入）的組在線上模式下會重新規劃。
 - 出處欄（c_source/c_pages/c_notes）以 person1 為準，被合併行只補空；兩邊備注不同 → 保留 person1 的並記 note。
 - 被合併行與 person1 某行「相同/被涵蓋」時，若它有 person1 那行缺的出處 → 補到 person1 那行（關係表除外）。
 - 建立時主鍵撞到 person1 既有行：含 c_sequence 的改用下一個序號；否則列為疑問。
@@ -104,10 +104,11 @@ python -m cbdb_agent merge-duplicates --sheet <xlsx> --case <case-id> --batch-da
 
 ## 六、注意
 
-- 快照只提供要複製的原始行；寫不寫由執行前的線上檢查決定（AGENTS.md：快照不能決定當前狀態）。
+- 原始行來自 MCP 線上讀取（`--snapshot-only` 時來自快照）；寫不寫仍由執行前的線上檢查決定。
+- 週快照要用 HF `history/cbdb_<YYYYMM>/` 當月最新的完整版；外面的 `latest.zip` 自 2026-12 起 BIOG_MAIN 被截短，`snapshot.py` 會拒用。
 - MERGED_PERSON_DATA.c_notes 放消歧表的 reason（中心程式的慣例；不是人物備注）。
 - 1000 組量級 ≈ 1.2 萬次寫入，1 req/s，需數小時。
-- 疑問組由人判斷；判斷後可把那些行另存成新消歧表再跑。延後組等下一個週快照後原命令再跑（已完成的組會被跳過）。
+- 疑問組由人判斷；判斷後可把那些行另存成新消歧表再跑。延後組：線上模式下同一命令會自動多輪處理；仍有剩餘就原命令再跑（已完成的組會被跳過）。
 
 ## 實戰教訓（2026-12-17 地方志 1,330 組）
 
@@ -118,4 +119,5 @@ python -m cbdb_agent merge-duplicates --sheet <xlsx> --case <case-id> --batch-da
 - 別名更新得到 409「括號格式正規化後重複」：不補出處，從計劃刪掉這個 update。
 - 改 state.json 之前先備份。`verify_failed` 不會自動重試：確認原因後，把狀態改回 `C_done`，重跑時就會重新核對。
 - 跑完要把 .env 鎖回（CBDB_DRY_RUN=true、CBDB_CONFIRM_PROD 清空），再用 `--plan-only --report <輸出路徑>` 出最終報告。
-- deferred 組要等新一週的快照（建於合併之後）再重跑同一命令。
+- deferred 組：線上模式下下一輪自動處理（2026-12-18 起）；`--snapshot-only` 時才需等新快照。
+- 規劃快照（2026-12-12）之後，別人已合併的組會顯示「已有 MERGED_PERSON_DATA 記錄」：核對 MPD 指向 person1 即屬已處理。

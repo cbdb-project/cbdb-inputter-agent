@@ -3430,3 +3430,82 @@ server and sent only what had not landed. Lessons now in the planner or the skil
 * The server folds variant characters on write (淸畬 is stored as 清畬). Verification now
   compares aliases after `normalize_name`, whose variant table gained 淸/清 and a few
   similar pairs.
+
+
+## 2026-12-18 — live raw-row reads through MCP; full weekly builds only
+
+**Why.** The 2026-12-17 Ming-collections report (case `ming-collections-reports`):
+after 131 of 167 merge groups landed, 22 were deferred "until a snapshot built after
+today", because `merge-duplicates` planned person rows from the weekly SQLite build
+and two linked groups cannot be planned from one copy. The user asked why the tool did
+not just read production, then approved using the MCP endpoint (API.md 14.6) for it.
+
+**What changed.**
+* `http_client`: `/api/mcp` is a known read-only path (POST, `mutating=False`).
+* `mcp_read.py` (new): `query_read_only_sql` through `HttpClient`; SQL built only from
+  its own table/column names and integer ids; key-ordered pages with LIMIT/OFFSET
+  inside the query (a bare ORDER BY in the server's derived-table wrapper is not
+  guaranteed); COUNT before and after, distinct-row check, one retry, else `McpError`.
+  `overlay_live_rows` replaces, in the in-memory copy of the snapshot, every row that
+  names a sheet person (own rows, KIN/ASSOC/ENTRY references, MERGED_PERSON_DATA) with
+  production's rows. Code tables stay the snapshot's.
+* `merge-duplicates`: live by default; up to `--max-passes` plan-and-run passes, each
+  re-reading production, so a group deferred behind another group's merge runs in the
+  next pass; verified groups no longer count as neighbours; drift-stopped groups
+  (never written) are re-planned. `--snapshot-only` keeps the old behaviour.
+* The probe: the standing token has `mcp:read`; `list_allowed_tables` covers every
+  person table.
+
+**Snapshot source.** The user, 2026-12-18: the full build lives in
+`history/cbdb_<YYYYMM>/` (newest file of the month); the top-level `latest.zip` now has
+a trimmed BIOG_MAIN (its `latest.json` says `biog_main_trimmed`: 664,424 → 649,533).
+`snapshot.py` now follows `latest.json`'s `full_release` (verified against that sha256
+and the archive's own), falls back to listing the month's folder, and refuses a
+trimmed build on download and on disk. The 2026-12-12 build used for the first pass
+had 665,483 persons, i.e. was full.
+
+**First live plan** of the same sheet: of the 36 not yet merged, 26 runnable at once,
+2 linked to those, 4 found already merged by someone else since 2026-12-12
+(MERGED_PERSON_DATA present), 68332's 進士-year doubt gone (fixed earlier the same day),
+6 left for a human.
+
+Tests: `tests/test_mcp_read.py` (paging, any-column reads, a read that moves, int-only
+ids, tool errors, overlay), `tests/test_snapshot.py` (full release, manifest checksum,
+trimmed refused, month fallback). Full suite 1101 passed.
+
+**Review (read-the-diff agent), and what was done about it.**
+* *Serious:* the overlay put soft-deleted persons back. The weekly export drops every
+  `<待删除>` person and every row naming one in a person column
+  (`ExportMysqlToSqlite::excludeSoftDeletedPersons`); the live rows did not, so the
+  planner could see a retired id as present and plan a copy from it. `mcp_read.py` now
+  filters the same way, in SQL (MERGED_PERSON_DATA excepted: a merge record naming a
+  retired id is what the planner needs). Checked live before the patch reached the
+  running job: no keeper in the sheet was soft-deleted.
+* The drift-doubt reset ignored `--only` and would re-plan groups outside the
+  selection — now limited to it, and never on `--plan-only`.
+* `snapshot.py`: an archive with no sidecar left a stale one (possibly a trimmed
+  build's) describing it — a sidecar is now written from the manifest sha; and a
+  trimmed newer file could hide an older full one — `ensure_snapshot` now walks the
+  files newest first, skipping trimmed ones.
+* Documented rather than fixed: one insert and one delete between the two COUNTs are
+  invisible to `select_where` (the drift check and read-back on `/cbdbapi/person` still
+  decide every write); `--max-passes` help gives the cost of a pass.
+* Tests added for the soft-delete filter, trimmed-hides-full and the sidecar rewrite;
+  the misnamed "read that moves" test renamed. Full suite 1104 passed
+  (`PYTHONDONTWRITEBYTECODE=1`, `__pycache__` cleared).
+
+**Second review (codex exec).** The first attempt hung for three hours without output:
+the proxy port given to it was wrong (7897; the local proxy listens on 7890) — stopped
+and rerun. One finding, rated serious: equal COUNTs before and after do not prove an
+OFFSET-paged read complete (a delete plus an insert in between can make a page skip a
+row). Already documented in `select_where`; not fixed, because an incomplete read cannot
+become an incomplete merge: a row the read missed is still on the person, so the drift
+check (planned per-category counts vs `/cbdbapi/person`, immediately before the group's
+first write) sees one more live row than planned and stops the group. The one category
+that check cannot see, social institutions, already makes a group a doubt.
+
+**Found by the run, not by review:** `/cbdbapi/person` does not keep row counts — one
+row for a posting with two address rows (one of them outside the ADDRESSES cache), and
+an entry repeated once per entry type of its code — so the drift check stops such a group
+on every pass (r51, r54 of ming-collections-reports). Not loosened: the same counts are
+the reconciliation budget for posting creates, where undercounting would re-send a write.

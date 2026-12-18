@@ -16,13 +16,16 @@ import pytest
 import responses
 
 from cbdb_agent.snapshot import (
-    DATASET_URL,
+    HISTORY_TREE_API,
+    MANIFEST_URL,
+    RESOLVE_BASE,
     SnapshotError,
     autodownload_from_env,
     default_snapshot_dir,
     download_snapshot,
     ensure_snapshot,
     find_snapshot,
+    is_trimmed,
     is_usable,
     open_snapshot,
     snapshot_age_days,
@@ -30,6 +33,9 @@ from cbdb_agent.snapshot import (
     snapshot_is_stale,
     snapshot_metadata,
 )
+
+FULL_PATH = "history/cbdb_202608/cbdb_20260815.zip"
+DATASET_URL = RESOLVE_BASE + FULL_PATH
 
 
 # This whole module is exempt from conftest's no-download guard, which replaces
@@ -63,7 +69,7 @@ def _tiny_db_bytes() -> bytes:
 
 
 def _archive(db_name="cbdb_20260815.sqlite3", *, sha256=None, generated=None,
-             with_metadata=True, with_db=True) -> bytes:
+             with_metadata=True, with_db=True, extra=None) -> bytes:
     import hashlib
 
     db = _tiny_db_bytes()
@@ -81,13 +87,20 @@ def _archive(db_name="cbdb_20260815.sqlite3", *, sha256=None, generated=None,
                         "generated_at_utc": generated
                         or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "format": "sqlite3",
+                        **(extra or {}),
                     }
                 ),
             )
     return buffer.getvalue()
 
 
-def _serve(body: bytes):
+def _serve(body: bytes, *, full_sha=None):
+    """The manifest naming the full build under history/, and that build."""
+    responses.add(responses.GET, MANIFEST_URL, status=200, json={
+        "sqlite_filename": "cbdb_20260815.sqlite3",
+        "biog_main_trimmed": {"max_persons": 10},
+        "full_release": {"huggingface_path": FULL_PATH, "sha256": full_sha},
+    })
     responses.add(responses.GET, DATASET_URL, body=body, status=200,
                   content_type="application/zip")
 
@@ -163,6 +176,8 @@ def test_download_rejects_an_archive_with_no_database(tmp_path):
 
 @responses.activate
 def test_download_surfaces_a_network_failure_as_snapshot_error(tmp_path):
+    responses.add(responses.GET, MANIFEST_URL, status=200,
+                  json={"full_release": {"huggingface_path": FULL_PATH}})
     responses.add(responses.GET, DATASET_URL, status=503)
     with pytest.raises(SnapshotError, match="could not download"):
         download_snapshot(tmp_path)
@@ -301,7 +316,8 @@ def test_ensure_downloads_once_then_reuses(tmp_path):
     first = ensure_snapshot(tmp_path)
     second = ensure_snapshot(tmp_path)
     assert first == second
-    assert len(responses.calls) == 1
+    # one manifest read and one download, both from the first call only
+    assert len(responses.calls) == 2
 
 
 def test_ensure_returns_none_when_downloads_are_disabled(tmp_path):
@@ -371,3 +387,85 @@ def test_open_snapshot_returns_mapping_rows(tmp_path):
     row = con.execute("select * from DYNASTIES").fetchone()
     assert row["c_dy"] == 18  # row_factory is set, so code_lookup can use names
     con.close()
+
+
+# --- the full build, never the trimmed one ------------------------------------
+
+
+@responses.activate
+def test_download_takes_the_full_release_not_the_top_level_zip(tmp_path):
+    """The top-level latest.zip has a trimmed BIOG_MAIN since 2026-12; the manifest's
+    full_release names the history/ build, and that is the only zip requested."""
+    _serve(_archive())
+    download_snapshot(tmp_path)
+    urls = [c.request.url for c in responses.calls]
+    assert urls == [MANIFEST_URL, DATASET_URL]
+    assert not any(u.endswith("/latest.zip") for u in urls)
+
+
+@responses.activate
+def test_download_verifies_against_the_manifest_checksum(tmp_path):
+    """The manifest's full_release sha256 is a second, independent checksum: an
+    archive whose own sidecar agrees with itself but not with it is refused."""
+    _serve(_archive(), full_sha="f" * 64)
+    with pytest.raises(SnapshotError, match="sha256"):
+        download_snapshot(tmp_path)
+    assert find_snapshot(tmp_path) is None
+
+
+@responses.activate
+def test_a_trimmed_build_is_refused_on_download(tmp_path):
+    _serve(_archive(extra={"biog_main_trimmed": {"max_persons": 10}}))
+    with pytest.raises(SnapshotError, match="trimmed"):
+        download_snapshot(tmp_path)
+    assert find_snapshot(tmp_path) is None
+
+
+def test_a_trimmed_build_already_on_disk_is_not_used(tmp_path):
+    db = tmp_path / "cbdb_20261218.sqlite3"
+    db.write_bytes(_tiny_db_bytes())
+    db.with_suffix(".json").write_text(json.dumps({"biog_main_trimmed": {"max_persons": 1}}),
+                                       encoding="utf-8")
+    assert is_trimmed(snapshot_metadata(db))
+    assert ensure_snapshot(tmp_path, allow_download=False) is None
+
+
+@responses.activate
+def test_without_full_release_the_newest_file_of_the_month_is_used(tmp_path, monkeypatch):
+    responses.add(responses.GET, MANIFEST_URL, status=200, json={"sqlite_filename": "x"})
+    month = datetime.now(timezone.utc).strftime("%Y%m")
+    folder = f"history/cbdb_{month}/"
+    responses.add(responses.GET, HISTORY_TREE_API.format(month=month), status=200, json=[
+        {"type": "file", "path": folder + f"cbdb_{month}05.zip"},
+        {"type": "file", "path": folder + f"cbdb_{month}12.zip"},
+        {"type": "directory", "path": folder + "sub"},
+    ])
+    responses.add(responses.GET, RESOLVE_BASE + folder + f"cbdb_{month}12.zip",
+                  body=_archive(), status=200, content_type="application/zip")
+    path = download_snapshot(tmp_path)
+    assert path.is_file()
+
+
+def test_a_trimmed_newer_build_does_not_hide_an_older_full_one(tmp_path):
+    import os
+    full = tmp_path / "cbdb_20261212.sqlite3"
+    full.write_bytes(_tiny_db_bytes())
+    trimmed = tmp_path / "cbdb_20261218.sqlite3"
+    trimmed.write_bytes(_tiny_db_bytes())
+    trimmed.with_suffix(".json").write_text(json.dumps({"biog_main_trimmed": {"kept": 649533}}), encoding="utf-8")
+    os.utime(full, (1, 1))
+    assert ensure_snapshot(tmp_path, allow_download=False) == full
+
+
+@responses.activate
+def test_a_full_build_without_sidecar_replaces_a_trimmed_ones_sidecar(tmp_path):
+    """Verified by the manifest alone, it gets a sidecar of its own; the stale trimmed
+    sidecar of the same name must not go on describing it."""
+    import hashlib
+    db = _tiny_db_bytes()
+    (tmp_path / "cbdb_20260815.json").write_text(json.dumps({"biog_main_trimmed": {"kept": 649533}}),
+                                                 encoding="utf-8")
+    _serve(_archive(with_metadata=False), full_sha=hashlib.sha256(db).hexdigest())
+    path = download_snapshot(tmp_path)
+    assert not is_trimmed(snapshot_metadata(path))
+    assert ensure_snapshot(tmp_path, allow_download=False) == path
