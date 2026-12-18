@@ -1,8 +1,13 @@
 """The weekly CBDB SQLite snapshot: locate it, download it, open it read-only.
 
 CBDB publishes a full SQLite build of the database every week at
-https://huggingface.co/datasets/cbdb/cbdb-sqlite (`latest.zip`, ~132 MB compressed,
-~557 MB extracted). Having it locally turns questions that would otherwise be dozens
+https://huggingface.co/datasets/cbdb/cbdb-sqlite, under
+`history/cbdb_<YYYYMM>/cbdb_<YYYYMMDD>.zip` (~140 MB compressed, ~590 MB extracted).
+**Not the top-level `latest.zip`**: since 2026-12 that one is trimmed - BIOG_MAIN cut
+to the persons with the smallest ids (~15k fewer), the other tables left whole - so
+a lookup against it can say "no such person" for one who exists. `latest.json`
+names the full build of the same week under `full_release`; that is what this
+module downloads, and a trimmed build is refused wherever it is found. Having it locally turns questions that would otherwise be dozens
 of rate-limited HTTP round trips - "what is address 18444, and what is it inside, all
 the way up?" - into one SQL query.
 
@@ -38,7 +43,7 @@ import shutil
 import sqlite3
 import tempfile
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -46,8 +51,12 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-DATASET_URL = "https://huggingface.co/datasets/cbdb/cbdb-sqlite/resolve/main/latest.zip"
 DATASET_PAGE = "https://huggingface.co/datasets/cbdb/cbdb-sqlite"
+RESOLVE_BASE = DATASET_PAGE + "/resolve/main/"
+# Points at this week's build; its `full_release` names the untrimmed one.
+MANIFEST_URL = RESOLVE_BASE + "latest.json"
+# Fallback when the manifest has no `full_release`: the month's folder, newest file.
+HISTORY_TREE_API = "https://huggingface.co/api/datasets/cbdb/cbdb-sqlite/tree/main/history/cbdb_{month}"
 
 # Published weekly; warn past this so a reviewer knows the labels they are reading
 # come from a build that predates recent code-table edits.
@@ -106,6 +115,57 @@ def snapshot_metadata(db_path: Path) -> dict:
         return {}
 
 
+def is_trimmed(metadata: dict) -> bool:
+    """A build whose BIOG_MAIN was cut (the top-level `latest.zip` since 2026-12)."""
+    return bool(metadata.get("biog_main_trimmed"))
+
+
+def _history_month_files(month: str, timeout: int) -> list[str]:
+    response = requests.get(HISTORY_TREE_API.format(month=month), timeout=timeout)
+    if response.status_code == 404:
+        return []
+    response.raise_for_status()
+    entries = response.json()
+    return sorted(
+        e["path"] for e in entries
+        if isinstance(e, dict) and e.get("type") == "file"
+        and str(e.get("path", "")).endswith(".zip")
+        and Path(str(e["path"])).name.startswith("cbdb_")
+    )
+
+
+def resolve_full_release(*, timeout: int = 60) -> tuple[str, str | None]:
+    """(url, sha256 of the database or None) of the newest full weekly build.
+
+    The manifest's `full_release` first: it carries the checksum of the untrimmed
+    database, so the download can be verified against something that did not come
+    out of the same archive. Failing that, the newest zip in the current month's
+    `history/` folder (or last month's, early in a month), verified only by the
+    sidecar inside it.
+    """
+    try:
+        response = requests.get(MANIFEST_URL, timeout=timeout)
+        response.raise_for_status()
+        manifest = response.json()
+    except (requests.RequestException, ValueError):
+        manifest = {}
+    full = manifest.get("full_release") if isinstance(manifest, dict) else None
+    if isinstance(full, dict):
+        path = str(full.get("huggingface_path") or "")
+        if path.startswith("history/") and path.endswith(".zip"):
+            return RESOLVE_BASE + path, (full.get("sha256") or None)
+    now = datetime.now(timezone.utc)
+    previous = (now.replace(day=1) - timedelta(days=1)).strftime("%Y%m")
+    try:
+        for month in (now.strftime("%Y%m"), previous):
+            files = _history_month_files(month, timeout)
+            if files:
+                return RESOLVE_BASE + files[-1], None
+    except (requests.RequestException, ValueError) as exc:
+        raise SnapshotError(f"could not list the snapshot history: {exc}") from exc
+    raise SnapshotError("no full build found in the manifest or the history folders")
+
+
 def snapshot_age_days(db_path: Path) -> float | None:
     """How old the BUILD is (not the file's mtime - a re-download resets that)."""
     generated = snapshot_metadata(db_path).get("generated_at_utc")
@@ -154,7 +214,7 @@ def _sha256(path: Path) -> str:
 def download_snapshot(
     directory: Path,
     *,
-    url: str = DATASET_URL,
+    url: str | None = None,
     progress: Callable[[str], None] | None = None,
     timeout: int = 600,
 ) -> Path:
@@ -172,12 +232,15 @@ def download_snapshot(
     download), and this is the source of every code label a reviewer then trusts.
     """
     say = progress or (lambda _msg: None)
+    expected_full: str | None = None
+    if url is None:
+        url, expected_full = resolve_full_release()
     directory.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".download-", dir=directory))
     archive = staging / "latest.zip"
 
     try:
-        say(f"Downloading the CBDB SQLite snapshot (~132 MB) from {DATASET_PAGE} …")
+        say(f"Downloading the CBDB SQLite snapshot (~140 MB) from {url} …")
         try:
             with requests.get(url, stream=True, timeout=timeout) as response:
                 response.raise_for_status()
@@ -197,7 +260,18 @@ def download_snapshot(
         if db_path is None:
             raise SnapshotError("the archive contained no *.sqlite3 file")
 
-        expected = snapshot_metadata(db_path).get("sha256")
+        metadata = snapshot_metadata(db_path)
+        if is_trimmed(metadata):
+            raise SnapshotError(
+                "the downloaded build has a trimmed BIOG_MAIN (biog_main_trimmed) - "
+                "refusing to use it; the full build is under history/"
+            )
+        expected = expected_full or metadata.get("sha256")
+        if expected_full and metadata.get("sha256") not in (None, expected_full):
+            raise SnapshotError(
+                "the archive's own sha256 disagrees with the manifest's full_release "
+                "sha256 - refusing to use it"
+            )
         if not expected:
             raise SnapshotError(
                 "the downloaded archive carries no sha256 in its metadata, so the "
@@ -216,6 +290,13 @@ def download_snapshot(
         os.replace(db_path, final_db)
         if sidecar.is_file():
             os.replace(sidecar, directory / sidecar.name)
+        else:
+            # Verified against the manifest only. Write what we know, so a sidecar
+            # left by an earlier (e.g. trimmed) build of the same name cannot speak
+            # for this one.
+            (directory / sidecar.name).write_text(json.dumps(
+                {"sqlite_filename": final_db.name, "sha256": expected, "huggingface_url": url},
+                indent=2), encoding="utf-8")
         say(f"Snapshot ready: {final_db}")
         return final_db
     finally:
@@ -279,7 +360,18 @@ def ensure_snapshot(
     optimization, and losing it must degrade the output, never fail the command.
     """
     directory = directory or snapshot_dir_from_env() or default_snapshot_dir()
-    existing = find_snapshot(directory)
+    existing = None
+    if directory.is_dir():
+        # newest first, skipping trimmed builds, so a trimmed file cannot hide an
+        # older full one
+        for candidate in sorted(directory.glob("*.sqlite3"), key=lambda p: p.stat().st_mtime,
+                                reverse=True):
+            if is_trimmed(snapshot_metadata(candidate)):
+                if progress:
+                    progress(f"{candidate} is a trimmed build (BIOG_MAIN cut); ignoring it.")
+                continue
+            existing = candidate
+            break
     if existing is not None:
         if is_usable(existing):
             return existing

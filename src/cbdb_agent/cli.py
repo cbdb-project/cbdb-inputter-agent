@@ -51,6 +51,7 @@ from .config import ConfigError, load_config
 from .http_client import (
     AuthenticationError,
     AuthorizationError,
+    CbdbApiError,
     HttpClient,
     RateLimitedError,
 )
@@ -613,27 +614,19 @@ def _indexed_snapshot(db_path):
 def cmd_merge_duplicates(args: argparse.Namespace) -> int:
     from .person_merge import link_groups, plan_group
     from . import person_merge_run as runner
+    from .mcp_read import McpError, McpReader, overlay_live_rows
 
     header, groups = _load_duplicates_sheet(args.sheet, args.sheet_name)
     db_path = ensure_snapshot(allow_download=False, progress=print)
     if db_path is None:
-        print("No CBDB snapshot available; the merge planner needs one.", file=sys.stderr)
+        print("No CBDB snapshot available; the merge planner needs one for the code "
+              "tables.", file=sys.stderr)
         return EXIT_CONFIG_ERROR
-    print(f"Planning from {db_path} (age {snapshot_age_days(db_path):.1f} days)…")
     snap = _indexed_snapshot(db_path)
-    joined = _join_overlapping_rows(groups)
-    plans = {}
-    for gid, row, ids in groups:
-        if len(ids) < 2 or gid in joined:
-            continue
-        plan = plan_group(snap, ids[0], ids[1:], str(row[2] or "").strip())
-        plans[gid] = plan
-    for lead, (keeper, merged, reason, members) in _overlap_clusters(groups).items():
-        plan = plan_group(snap, keeper, merged, reason)
-        plan.notes.insert(0, f"id 出現在消歧表的多行中（{', '.join(members)}）：併為一組，合併到最小 id {keeper}")
-        plans[lead] = plan
+    live = not args.snapshot_only
     build = Path("data/build") / args.case
     build.mkdir(parents=True, exist_ok=True)
+    state_path = build / "state.json"
     # groups the user has ruled are one person despite different names; kept in the
     # build directory so a resumed run after a reboot still knows
     confirmed_path = build / "confirmed-same-person.json"
@@ -642,27 +635,15 @@ def cmd_merge_duplicates(args: argparse.Namespace) -> int:
         if gid.strip() and gid.strip() not in confirmed:
             confirmed.append(gid.strip())
     confirmed_path.write_text(json.dumps(confirmed, ensure_ascii=False), encoding="utf-8")
-    for gid in confirmed:
-        plan = plans.get(gid)
-        if plan is None:
-            continue
-        names = [d for d in plan.doubts if d.startswith("姓名不同")]
-        if names:
-            plan.doubts = [d for d in plan.doubts if d not in names]
-            plan.notes.append("用戶確認為同一人：" + "；".join(n.removeprefix("姓名不同：") for n in names))
-    link_groups(snap, plans)
-    state_path = build / "state.json"
-    print(f"{len(plans)} group(s); {sum(1 for p in plans.values() if p.doubts)} with doubts; "
-          f"{sum(1 for p in plans.values() if p.deferred)} deferred (linked to another group); "
-          f"{sum(len(p.ops) for p in plans.values() if not p.doubts and not p.deferred)} write(s) planned.")
 
-    if not args.plan_only:
+    client = api = None
+    if live or not args.plan_only:
         try:
             config = load_config(args.env)
         except ConfigError as exc:
             print(f"Configuration error: {exc}", file=sys.stderr)
             return EXIT_CONFIG_ERROR
-        if config.dry_run:
+        if not args.plan_only and config.dry_run:
             # a dry run answers "success" to every write, which would walk the state
             # file through all phases without anything having happened
             print("merge-duplicates writes for real or not at all: .env has CBDB_DRY_RUN=true. "
@@ -670,21 +651,93 @@ def cmd_merge_duplicates(args: argparse.Namespace) -> int:
             return EXIT_CONFIG_ERROR
         client = HttpClient(config, AuditLog(config.local_audit_log_dir))
         api = MutationApi(client)
+    all_ids = sorted({pid for _gid, _row, ids in groups for pid in ids})
+
+    def plan_all() -> dict:
+        joined = _join_overlapping_rows(groups)
+        plans = {}
+        for gid, row, ids in groups:
+            if len(ids) < 2 or gid in joined:
+                continue
+            plans[gid] = plan_group(snap, ids[0], ids[1:], str(row[2] or "").strip())
+        for lead, (keeper, merged, reason, members) in _overlap_clusters(groups).items():
+            plan = plan_group(snap, keeper, merged, reason)
+            plan.notes.insert(0, f"id 出現在消歧表的多行中（{', '.join(members)}）：併為一組，合併到最小 id {keeper}")
+            plans[lead] = plan
+        for gid in confirmed:
+            plan = plans.get(gid)
+            if plan is None:
+                continue
+            names = [d for d in plan.doubts if d.startswith("姓名不同")]
+            if names:
+                plan.doubts = [d for d in plan.doubts if d not in names]
+                plan.notes.append("用戶確認為同一人：" + "；".join(n.removeprefix("姓名不同：") for n in names))
+        # A group already merged and verified is history, not a neighbour to wait
+        # for: with live rows, what it changed is already in what the others see.
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+        done = {g for g, st in state.items() if st.get("status") == "verified"} if live else set()
+        link_groups(snap, {g: p for g, p in plans.items() if g not in done})
+        return plans
+
+    plans: dict = {}
+    for pass_no in range(1, args.max_passes + 1):
+        if live:
+            # Person rows come from production now; the snapshot keeps only the code
+            # tables. Re-read on every pass, so a group deferred behind another one
+            # is planned from the rows that group's merge left behind.
+            print(f"Pass {pass_no}: reading {len(all_ids)} person(s) live through MCP "
+                  f"(code tables from {db_path.name})…")
+            try:
+                overlay_live_rows(snap.db, McpReader(client), all_ids)
+            except (McpError, CbdbApiError) as exc:
+                print(f"Live read failed, nothing planned: {exc}", file=sys.stderr)
+                _write_merge_report(args, header, groups, plans, state_path)
+                return EXIT_SUBMISSION_FAILURES
+            if state_path.is_file() and not args.plan_only:
+                # A group stopped at the pre-write drift check was never written to;
+                # with live rows it is simply planned again.
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                # Every such reason is about data that moved since the plan; a re-plan
+                # that still fails the check records it again. Only groups this run
+                # will go on to run are reset, so --only leaves the rest's reasons alone.
+                wanted = set(args.only.split(",")) if args.only else None
+                drifted = [g for g, st in state.items() if st.get("status") == "doubt" and "plan" not in st
+                           and (wanted is None or g in wanted)]
+                if drifted:
+                    for g in drifted:
+                        del state[g]
+                    runner.save_state(state_path, state)
+                    print(f"  re-planning {len(drifted)} group(s) the drift check had stopped")
+        else:
+            print(f"Planning from {db_path} (age {snapshot_age_days(db_path):.1f} days)…")
+        plans = plan_all()
+        print(f"{len(plans)} group(s); {sum(1 for p in plans.values() if p.doubts)} with doubts; "
+              f"{sum(1 for p in plans.values() if p.deferred)} deferred (linked to another group); "
+              f"{sum(len(p.ops) for p in plans.values() if not p.doubts and not p.deferred)} write(s) planned.")
+        if args.plan_only:
+            break
+        before = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
         submit_args = ["submit"] + (["--env", args.env] if args.env else [])
         try:
             run_plans = plans
             if args.only:
                 wanted = set(args.only.split(","))
                 run_plans = {g: p for g, p in plans.items() if g in wanted}
-            runner.run(run_plans, client=client, api=api, repo=Path("."), state_path=state_path,
-                       stop_file=build / "STOP",
-                       batch_prefix=f"{args.batch_date}-{args.case}",
-                       submit=lambda path: main(submit_args + ["--staging", path]),
-                       chunk_size=args.chunk, limit=args.limit)
+            state = runner.run(run_plans, client=client, api=api, repo=Path("."), state_path=state_path,
+                               stop_file=build / "STOP",
+                               batch_prefix=f"{args.batch_date}-{args.case}",
+                               submit=lambda path: main(submit_args + ["--staging", path]),
+                               chunk_size=args.chunk, limit=args.limit)
         except runner.HaltRun as exc:
             print(f"HALTED: {exc}", file=sys.stderr)
             _write_merge_report(args, header, groups, plans, state_path)
             return EXIT_SUBMISSION_FAILURES
+        if (build / "STOP").exists() or not live or args.limit is not None:
+            break
+        landed = {g for g, st in state.items() if st.get("status") == "verified"} - \
+                 {g for g, st in before.items() if st.get("status") == "verified"}
+        if not landed or not any(p.deferred for p in plans.values()):
+            break  # nothing new to plan around
     _write_merge_report(args, header, groups, plans, state_path)
     return EXIT_OK
 
@@ -834,6 +887,16 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--chunk", type=int, default=20, help="Groups per phase batch")
     merge.add_argument("--report", default=None, help="Write the 已處理/有疑問 workbook here")
     merge.add_argument("--env", default=None)
+    merge.add_argument("--snapshot-only", action="store_true",
+                       help="Plan person rows from the snapshot instead of reading them live "
+                            "through MCP (the old behaviour; groups linked to another group "
+                            "then wait for a newer snapshot)")
+    merge.add_argument("--max-passes", type=int, default=5,
+                       help="Live mode: plan-and-run passes, each one re-reading production, "
+                            "so groups deferred behind another group's merge run in the next. "
+                            "Each pass re-reads every sheet person (about 15 tables x "
+                            "ids/200 MCP queries plus paging, at 1 req/s), so a pass on "
+                            "a 1000-group sheet costs minutes before it writes anything")
     merge.set_defaults(func=cmd_merge_duplicates)
 
     return parser

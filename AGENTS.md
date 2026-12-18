@@ -58,9 +58,15 @@ the failed-auth rate cap were both added in the days before that sync). So:
 ## The weekly CBDB SQLite snapshot — what it's for, and what it must never decide
 
 CBDB publishes a full SQLite build of the database every week at
-<https://huggingface.co/datasets/cbdb/cbdb-sqlite> (`latest.zip`, ~132 MB compressed,
-~557 MB on disk). `src/cbdb_agent/snapshot.py` downloads it on demand, verifies it
-against the `sha256` in its sidecar metadata, and opens it **read-only**.
+<https://huggingface.co/datasets/cbdb/cbdb-sqlite>, under
+`history/cbdb_<YYYYMM>/cbdb_<YYYYMMDD>.zip` — the newest file in the current month's
+folder (~140 MB compressed, ~590 MB on disk). **Not the top-level `latest.zip`**:
+since 2026-12 that one has a trimmed BIOG_MAIN (~15k fewer persons, the other tables
+left whole — so it can say "no such person" for one who exists; user, 2026-12-18).
+`latest.json`'s `full_release` names the full build of the week with its own sha256.
+`src/cbdb_agent/snapshot.py` downloads that one on demand, verifies it against both
+checksums, refuses any build marked `biog_main_trimmed` (on download and on disk),
+and opens it **read-only**.
 
 - Location: `data/cbdb-sqlite/` inside this repo, gitignored. Override with
   `CBDB_SQLITE_DIR`; disable the download with `CBDB_SQLITE_AUTODOWNLOAD=false`.
@@ -137,6 +143,21 @@ user how old the build is instead of quietly trusting it.
    it, returns an **HTML page**, not JSON. Prefer it over
    `/app/basicinformation/{id}/summary` and `/app/basicinformation/{id}/tabs/{tabKey}`
    (§14.9), which are page-backing endpoints with no stability guarantee at all.
+   Also allowed (user, 2026-12-18: "設計了就是為了用的") — **raw rows, live:**
+   `POST /api/mcp` (`API.md` §14.6), JSON-RPC, through `src/cbdb_agent/mcp_read.py`
+   only. Its tools are all read-only; this client calls `query_read_only_sql`
+   (SELECT against the server's table allowlist, which covers every person table and
+   MERGED_PERSON_DATA, SOCIAL_INSTITUTION_ALTNAME_DATA, TEXT_INSTANCE_DATA). It needs a
+   token with the `mcp:read` ability (the standing token has it) and has its own
+   120/min budget, which our 60/min limiter stays under. It is the one live source of
+   *raw* rows — `/cbdbapi/person` is a display format and `/api/v2/get` needs the full
+   key first — so it is what lets a plan be made from production as it is now instead
+   of from the weekly build (`merge-duplicates` reads every sheet person through it
+   on each pass; `--snapshot-only` restores the old behaviour). `mcp_read.py` builds
+   SQL from its own table/column names and integer ids only, and a read is complete
+   or an error (key-ordered pages, COUNT before and after). It does not replace the
+   pre-write checks: the merge runner's drift check and read-back still run on
+   `/cbdbapi/person` immediately around each write.
    Three conditions, all of them binding:
    (a) they must still go through `http_client.py` (rule 2 — they're rate-limited and
    audit-logged like everything else);
