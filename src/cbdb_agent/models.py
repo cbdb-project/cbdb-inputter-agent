@@ -1291,6 +1291,64 @@ RESOURCE_SPECS["entry_code_type_rel"] = ResourceSpec(
 )
 
 
+# --- SOCIAL_INSTITUTION_TYPES / BIOG_INST_CODES. AGENTS.md rule 12 applies. ---------
+#
+# Opened upstream in PR #1411, `f0ccc772` + `640e1567` (2026-12-22; API.md 13.1/13.2,
+# "讀取單列" note 5), modelled here the same day for the 會館 codes
+# (cases/huiguan-codes). Create and update, symmetric whitelists, no delete (403):
+# SOCIAL_INSTITUTION_CODES.c_inst_type_code and BIOG_INST_DATA.c_bi_role_code are FKs
+# onto them.
+#
+# THE CODE IS CLIENT-SUPPLIED here, unlike `entry_codes`. Upstream would assign
+# max+1 when none is given, but these codes are numbered by the project before they
+# are entered (7-11, 26-31 were agreed in review), so the key is required in
+# `target_pk` and a code already taken is a 409 `target.pk: ["conflict"]` - never a
+# silently renumbered row.
+#
+# DUPLICATE NAMES ARE THE SERVER'S CHECK: on create only, a c_inst_type_hz,
+# c_inst_type_py or c_bi_role_chn equal to an existing row's (after variant-character
+# normalisation, whole value as one label) is a 409 `duplicate_of:<key>=<code>`. That
+# is why there is no preflight.assert_*_is_not_a_duplicate for these two; update is
+# NOT checked upstream.
+#
+# Readable through /api/v2/get (200 or 404), which is the read-back.
+#
+# ALIASES. `social-institution-types` is not `social-institution` (the entity
+# aggregate) and not `social_institution(s)`/`socialinst`/`biog_inst_data` (the
+# person sub-resource BIOG_INST_DATA); `biog-inst-codes` is not `biog_inst_data`.
+# Upstream chose them to stay clear of those, and the tests here pin it.
+#
+# Both description columns of each table are required on create: a type or a role
+# with no name is unusable and, with delete disabled, permanent.
+_SOCIAL_INSTITUTION_TYPES_ALIASES = frozenset(
+    {"social-institution-types", "social_institution_types", "socialinstitutiontypes"}
+)
+RESOURCE_SPECS["social_institution_types"] = ResourceSpec(
+    key="social_institution_types",
+    create_aliases=_SOCIAL_INSTITUTION_TYPES_ALIASES,
+    update_aliases=_SOCIAL_INSTITUTION_TYPES_ALIASES,
+    delete_aliases=frozenset(),   # 403 server-side on every code table
+    pk_fields=("c_inst_type_code",),
+    create_fields=frozenset({"c_inst_type_py", "c_inst_type_hz"}),
+    update_fields=frozenset({"c_inst_type_py", "c_inst_type_hz"}),
+    is_global_reference_data=True,
+    required_create_fields=frozenset({"c_inst_type_py", "c_inst_type_hz"}),
+)
+
+_BIOG_INST_CODES_ALIASES = frozenset({"biog-inst-codes", "biog_inst_codes", "bioginstcodes"})
+RESOURCE_SPECS["biog_inst_codes"] = ResourceSpec(
+    key="biog_inst_codes",
+    create_aliases=_BIOG_INST_CODES_ALIASES,
+    update_aliases=_BIOG_INST_CODES_ALIASES,
+    delete_aliases=frozenset(),   # 403 server-side on every code table
+    pk_fields=("c_bi_role_code",),
+    create_fields=frozenset({"c_bi_role_desc", "c_bi_role_chn", "c_notes"}),
+    update_fields=frozenset({"c_bi_role_desc", "c_bi_role_chn", "c_notes"}),
+    is_global_reference_data=True,
+    required_create_fields=frozenset({"c_bi_role_desc", "c_bi_role_chn"}),
+)
+
+
 # MERGED_PERSON_DATA (API.md 9.14; upstream MergedPersonCreateHandler/DeleteHandler):
 # the record that person `c_merged_from_personid` was merged into `c_personid`. CBDB's
 # own API reads it to redirect a query for the retired id to the survivor, so a row

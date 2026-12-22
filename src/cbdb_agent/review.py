@@ -115,6 +115,8 @@ GLOBAL_REFERENCE_TABLES = {
     "entry_codes": "ENTRY_CODES",
     "entry_code_type_rel": "ENTRY_CODE_TYPE_REL",
     "merged_person": "MERGED_PERSON_DATA",
+    "social_institution_types": "SOCIAL_INSTITUTION_TYPES",
+    "biog_inst_codes": "BIOG_INST_CODES",
     "text_codes": "TEXT_CODES",
     "text_entity_aggregate": "TEXT_CODES (+ TEXT_INSTANCE_DATA)",
     "office": "OFFICE_CODES (+ OFFICE_CODE_TYPE_REL)",
