@@ -380,6 +380,48 @@ def test_an_entry_codes_create_needs_both_names(tmp_path):
     assert len(responses.calls) == 0
 
 
+# --- social-institution-types / biog-inst-codes (upstream f0ccc772 + 640e1567) ------
+
+
+@responses.activate
+def test_institution_code_creates_send_the_given_code_and_no_preflight_read(tmp_path):
+    """The server checks both the key (409 conflict) and the names (409
+    duplicate_of) itself, so the client sends exactly one request: the create."""
+    _ok_create()
+    _ok_create()
+    api = make_api(tmp_path)
+    api.create("social_institution_types", person_id=0, target_pk={"c_inst_type_code": 7},
+               changes={"c_inst_type_py": "Native-place lodge (huiguan)",
+                        "c_inst_type_hz": "會館（同鄉會館）"},
+               resource_string="social-institution-types")
+    api.create("biog_inst_codes", person_id=0, target_pk={"c_bi_role_code": 31},
+               changes={"c_bi_role_desc": "shop employee", "c_bi_role_chn": "夥計"},
+               resource_string="biog-inst-codes")
+    assert [c.request.method for c in responses.calls] == ["POST", "POST"]
+    first = json.loads(responses.calls[0].request.body)
+    assert first["resource"] == "social-institution-types"
+    assert first["mode"] == "direct"
+    assert first["target"]["pk"] == {"c_inst_type_code": 7}
+    second = json.loads(responses.calls[1].request.body)
+    assert second["resource"] == "biog-inst-codes"
+    assert second["target"]["pk"] == {"c_bi_role_code": 31}
+    assert second["changes"]["c_bi_role_chn"] == "夥計"
+
+
+@responses.activate
+def test_an_institution_code_create_needs_its_code_and_both_names(tmp_path):
+    api = make_api(tmp_path)
+    with pytest.raises(FieldWhitelistError, match="c_inst_type_code"):
+        api.create("social_institution_types", person_id=0, target_pk={},
+                   changes={"c_inst_type_py": "x", "c_inst_type_hz": "會館"},
+                   resource_string="social-institution-types")
+    with pytest.raises(FieldWhitelistError, match="c_bi_role_desc"):
+        api.create("biog_inst_codes", person_id=0, target_pk={"c_bi_role_code": 31},
+                   changes={"c_bi_role_chn": "夥計"},
+                   resource_string="biog-inst-codes")
+    assert len(responses.calls) == 0
+
+
 # --- entry-code-type-rel (upstream a9fb97a5) --------------------------------------
 
 

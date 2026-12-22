@@ -257,6 +257,8 @@ def test_required_create_fields_is_only_set_where_intended():
         "addr_codes",         # c_name_chn - a nameless place is unusable
         "admin_cat_codes",    # both name columns, and an FK target besides
         "entry_codes",        # both name columns: NOT NULL, unclearable via API
+        "social_institution_types",  # both name columns (2026-12-22)
+        "biog_inst_codes",           # both description columns (2026-12-22)
         "social_institution_aggregate",  # an institution with no name/place/source
     }
 
@@ -314,6 +316,8 @@ def test_the_global_reference_data_inventory():
         "entry_codes",             # 2026-11-19, upstream 407a4e02
         "entry_code_type_rel",     # 2026-11-20, upstream a9fb97a5
         "merged_person",           # 2026-12-17, the 消歧表 merges
+        "social_institution_types",  # 2026-12-22, upstream f0ccc772 (會館 codes)
+        "biog_inst_codes",           # 2026-12-22, upstream f0ccc772 (會館 codes)
     }
 
 
@@ -717,6 +721,7 @@ def test_office_update_requires_the_known_id():
 # SQLite snapshot. Never against another copy of this file.
 CODE_TABLE_SPECS = (
     "addr_codes", "addr_belongs_data", "admin_cat_codes", "text_codes", "entry_codes",
+    "social_institution_types", "biog_inst_codes",
 )
 
 
@@ -742,7 +747,8 @@ def test_the_code_tables_opened_in_2026_09_have_symmetric_create_and_update_sets
     `text_codes` is excluded on purpose - it predates that registry and really is
     asymmetric, so including it here would push someone to "fix" a difference that
     upstream intends."""
-    for key in ("addr_codes", "addr_belongs_data", "admin_cat_codes", "entry_codes"):
+    for key in ("addr_codes", "addr_belongs_data", "admin_cat_codes", "entry_codes",
+                "social_institution_types", "biog_inst_codes"):
         spec = RESOURCE_SPECS[key]
         assert spec.create_fields == spec.update_fields, key
 
@@ -889,3 +895,55 @@ def test_entry_code_type_rel_may_reference_an_entry_codes_create():
 
     assert pk_ref_target_resource("entry_code_type_rel", "c_entry_code") == "entry_codes"
     assert pk_ref_target_resource("entry_code_type_rel", "c_entry_type") is None
+
+
+# --- SOCIAL_INSTITUTION_TYPES / BIOG_INST_CODES (upstream f0ccc772 + 640e1567) ------
+
+
+def test_social_institution_types_is_exactly_the_registry_entry():
+    """Source: config/code_table_writes.php + code_table_mutations.php,
+    `SOCIAL_INSTITUTION_TYPES`. The code is client-supplied (the project numbers
+    these before entry), so it is required on create, never server-assigned."""
+    spec = get_resource_spec("social_institution_types")
+    assert spec.pk_fields == ("c_inst_type_code",)
+    assert spec.server_assigned_pk_fields == frozenset()
+    assert spec.create_fields == spec.update_fields == frozenset(
+        {"c_inst_type_py", "c_inst_type_hz"})
+    assert spec.required_create_fields == frozenset({"c_inst_type_py", "c_inst_type_hz"})
+    assert spec.create_aliases == spec.update_aliases == frozenset(
+        {"social-institution-types", "social_institution_types", "socialinstitutiontypes"})
+    assert spec.delete_aliases == frozenset()
+    with pytest.raises(FieldWhitelistError):
+        spec.validate_target_pk_for_create({})
+    spec.validate_target_pk_for_create({"c_inst_type_code": 7})
+
+
+def test_biog_inst_codes_is_exactly_the_registry_entry():
+    """Source: config/code_table_writes.php + code_table_mutations.php,
+    `BIOG_INST_CODES`. c_notes is writable but optional."""
+    spec = get_resource_spec("biog_inst_codes")
+    assert spec.pk_fields == ("c_bi_role_code",)
+    assert spec.server_assigned_pk_fields == frozenset()
+    assert spec.create_fields == spec.update_fields == frozenset(
+        {"c_bi_role_desc", "c_bi_role_chn", "c_notes"})
+    assert spec.required_create_fields == frozenset({"c_bi_role_desc", "c_bi_role_chn"})
+    assert spec.create_aliases == spec.update_aliases == frozenset(
+        {"biog-inst-codes", "biog_inst_codes", "bioginstcodes"})
+    assert spec.delete_aliases == frozenset()
+    with pytest.raises(FieldWhitelistError):
+        spec.validate_target_pk_for_create({})
+
+
+def test_institution_code_aliases_do_not_collide_with_the_person_subresource_or_aggregate():
+    """`social_institution(s)`/`socialinst`/`biog_inst_data` are BIOG_INST_DATA, one
+    person's record; `social-institution` is the entity aggregate. A near-miss must
+    never reach either code table, nor the reverse."""
+    from cbdb_agent.models import find_spec_by_alias
+
+    for alias in ("social_institutions", "social_institution", "socialinst", "biog_inst_data"):
+        assert find_spec_by_alias(alias).key == "social_institutions", alias
+    assert find_spec_by_alias("social-institution").key == "social_institution_aggregate"
+    for alias in ("social-institution-types", "social_institution_types", "socialinstitutiontypes"):
+        assert find_spec_by_alias(alias).key == "social_institution_types", alias
+    for alias in ("biog-inst-codes", "biog_inst_codes", "bioginstcodes"):
+        assert find_spec_by_alias(alias).key == "biog_inst_codes", alias

@@ -3560,3 +3560,31 @@ Four tests added (11 in the file). A mutation run that removes each new conditio
 fails the matching test. Full suite: 1115 passed.
 The groups merged earlier the same evening were all clear under the stricter rule:
 485916's only kin-column reference was the exact mirror of its own association with 12087.
+
+## 2026-12-22 — `social-institution-types` and `biog-inst-codes` (upstream PR #1411)
+
+**What.** The 會館 codes (`cases/huiguan-codes`) needed new rows in
+`SOCIAL_INSTITUTION_TYPES` and `BIOG_INST_CODES`, which had no create path upstream
+(`674fda45`). The user had upstream open both; PR #1411 landed as `f0ccc772` and
+`640e1567`. Partial re-sync of `docs/07` against `640e1567`: only those two tables'
+hunks (stamp updated there). Modelled in `models.py` with the code **client-supplied
+and required** (the project numbers these codes), no client duplicate check (the
+server now refuses a duplicate `c_inst_type_hz`/`c_inst_type_py`/`c_bi_role_chn` on
+create with 409 `duplicate_of`), read-back through `/api/v2/get`. `docs/04` §23,
+AGENTS.md rules 11 and 12 updated; tests in `test_models.py` and
+`test_mutation_api.py`. Full suite 1120 passed (`PYTHONDONTWRITEBYTECODE=1`).
+
+**Review (agent).** No critical or major issues. Minor, fixed: AGENTS.md rules 11 and
+12 still said only `nianhao`/`entry-code-type-rel` among code tables answer
+`/api/v2/get`; `docs/04` §23 counted four text columns (five); AGENTS.md still listed
+`merged-person` as unmodelled (modelled 2026-12-17). Minor, fixed after the write: the
+case README, index row and review entry point. Noted, not changed: the review page
+shows "no match in BIOG_INST_CODES" beside a new role code, which for a create is
+correct.
+
+**Second review (codex exec): not run.** The invocation was blocked by Claude Code's
+auto-mode permission classifier; left for the user to run or waive.
+
+**Production.** Batch `2026-12-22-huiguan-codes`, 11 creates, operations
+413723–413733. Before: live `/api/v2/get` 404 for every new code, 200 for 6 and 25.
+After: all 11 rows read back and equal to the staging file, field by field.

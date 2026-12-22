@@ -9,7 +9,7 @@ is the target system's own `API.md`:
 | Local path | `${CBDB_ONLINE_MAIN_SERVER_REPO_DIR}/API.md` (see `.env.sample`; `Config.online_main_server_repo_dir`) |
 | **Synced against** | `origin/develop` commit `df1495a7` (commit date 2026-10-07 18:45:51 +0800), `API.md` blob `6defc4f6` |
 | **Previous sync** | `76ac0a47` (2026-09-10), blob `b847dc89` — 7 commits and +41/−15 lines of `API.md` earlier; the 2026-10-07 re-sync is summarized in §1.10 and rewrote §2.3's `social-institution` entry |
-| Partial re-check | 2026-11-18 against `4aa269c9` (2026-11-13): **only** §13.4's `text-entity` entry and §9.13 `sources`, plus the upstream code behind `text-entity` — see the end of §2.3's `text-entity` bullet. Upstream `API.md` has +192/−7 lines since `df1495a7` (TEXT_INSTANCE_DATA opened in `927c0460`; OIDC); the rest of this digest has not been re-synced. 2026-11-19 against `407a4e02`: **only** the `ENTRY_CODES` hunks (§13 table, §13.1/§13.2 rows, the corrected NOT NULL/empty-string rule, the `entry-codes` note, §13.3's "eight tables"). 2026-11-20 against `23bd0434`: **only** §13.2a `entry-code-type-rel` and the "讀取單列" note 4 |
+| Partial re-check | 2026-11-18 against `4aa269c9` (2026-11-13): **only** §13.4's `text-entity` entry and §9.13 `sources`, plus the upstream code behind `text-entity` — see the end of §2.3's `text-entity` bullet. Upstream `API.md` has +192/−7 lines since `df1495a7` (TEXT_INSTANCE_DATA opened in `927c0460`; OIDC); the rest of this digest has not been re-synced. 2026-11-19 against `407a4e02`: **only** the `ENTRY_CODES` hunks (§13 table, §13.1/§13.2 rows, the corrected NOT NULL/empty-string rule, the `entry-codes` note, §13.3's "eight tables"). 2026-11-20 against `23bd0434`: **only** §13.2a `entry-code-type-rel` and the "讀取單列" note 4. 2026-12-22 against `640e1567` (PR #1411, with `f0ccc772`): **only** the `SOCIAL_INSTITUTION_TYPES`/`BIOG_INST_CODES` hunks (§4 resource table, "讀取單列" table and note 5, §13.1 rows and the v→ü / no-unique-key notes, §13.2 table and its two-table bullet, §13.3's "ten tables") |
 | Upstream length at sync | 2774 lines (v2 chapters 1–14, plus a "舊版 API 文檔" v1 appendix) |
 | Earlier syncs | `b2df35f5` (2026-09-04), blob `ff842de6`, 2701 lines; before that `fd747aba` (2026-08-18), blob `948585d1`, 2667 lines |
 | Stamp convention | **commit** date (`git log -1 --format=%ci`), not author date — they differ by minutes here and by a day for `fd747aba` |
@@ -423,6 +423,8 @@ this is from the repo. What is worth carrying in your head:
 | `admin-cat-codes` | `c_admin_cat_code`, auto-assigned | py/hz/trans/notes | no `c_created_by`/`c_created_date` columns, so none are stamped — the operator and time are still in `operations` and `audit_log` |
 | `office-type-tree` | `c_office_type_node_id`, **text, required** | desc/desc_chn/parent | zero-padded path string; cycle guard returns 422 `tree_cycle` |
 | `entry-codes` (added `407a4e02`, 2026-11-19) | `c_entry_code`, smallint, auto-assigned or sent | desc/desc_chn | both NOT NULL and unclearable via JSON (`""` → `null` → 422); see `docs/04` §21 |
+| `social-institution-types` (`f0ccc772`/`640e1567`, 2026-12-22) | `c_inst_type_code`, smallint, sent or auto-assigned | py/hz | **server checks names on create**: `c_inst_type_hz` and `c_inst_type_py`, each after variant normalisation, whole value as one label → 409 `changes.<col>: ["duplicate_of:c_inst_type_code=<n>"]`; a taken code → 409 `target.pk: ["conflict"]`. `c_inst_type_py` holds English and is no longer v→ü-normalised. Readable via `/api/v2/get`; see `docs/04` §23 |
+| `biog-inst-codes` (`f0ccc772`, 2026-12-22) | `c_bi_role_code`, smallint, sent or auto-assigned | desc/chn/notes | same create-time name check, on `c_bi_role_chn` only; `c_bi_role_desc` is English and not v→ü-normalised. Update does **not** check names. Readable via `/api/v2/get`; see `docs/04` §23 |
 | `entry-code-type-rel` (§13.2a, `a9fb97a5`/`23bd0434`) | `c_entry_code` + `c_entry_type` (**text**, `"08"`), both required, never assigned | none | link table: create and **delete** (the only code-table delete), no update; both keys FK-checked (422 `not_found:…`), existing link 409; readable via `/api/v2/get`; see `docs/04` §22 |
 
 Rules that apply to the whole set:
@@ -432,7 +434,8 @@ Rules that apply to the whole set:
   table but not add to it.
 - **No `/api/v2/get`.** `API.md` §13.2 words it as "no `/api/v2/read` definition";
   the endpoint is `/api/v2/get` and for these six it answers `501` (among code tables
-  only `nianhao` has one, plus the link table `entry-code-type-rel` since `a9fb97a5`). That is not the same as "unreadable": `ADDR_CODES` has two
+  only `nianhao` has one, plus the link table `entry-code-type-rel` since `a9fb97a5`
+  and `social-institution-types`/`biog-inst-codes` since `f0ccc772`). That is not the same as "unreadable": `ADDR_CODES` has two
   sanctioned public lookups, `GET /api/select/search/addr` and `GET /api/code/addr`,
   and `OFFICE_CODES` has `/api/select/search/office`. `ADDR_BELONGS_DATA`,
   `ADMIN_CAT_CODES`, `char_variant_map` and `OFFICE_TYPE_TREE` have none, and for

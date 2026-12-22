@@ -737,6 +737,38 @@ by 2026-11-20 (a live `/api/v2/get` for 101/`"08"` returned the row). Aliases
 - A new or removed link changes no person's `c_index_year` until upstream next runs
   `php artisan cbdb:rebuild-index-year`.
 
+## 23. social_institution_types / biog_inst_codes (`SOCIAL_INSTITUTION_TYPES`, `BIOG_INST_CODES`) — code tables, not person data ⚠️
+
+Opened upstream in PR #1411 (`f0ccc772` + `640e1567`, 2026-12-22; `API.md` §13.1,
+§13.2, "讀取單列" note 5), modelled here the same day for `cases/huiguan-codes`.
+Create and update, symmetric whitelists; delete 403 (both are FK targets:
+`SOCIAL_INSTITUTION_CODES.c_inst_type_code`, `BIOG_INST_DATA.c_bi_role_code`).
+
+| resource (aliases) | key | create = update fields | required on create (here) |
+|---|---|---|---|
+| `social-institution-types` (`social_institution_types`, `socialinstitutiontypes`) | `c_inst_type_code` smallint | `c_inst_type_py`, `c_inst_type_hz` | both |
+| `biog-inst-codes` (`biog_inst_codes`, `bioginstcodes`) | `c_bi_role_code` smallint | `c_bi_role_desc`, `c_bi_role_chn`, `c_notes` | desc and chn |
+
+- **The code is client-supplied and required here.** Upstream assigns max+1 when none
+  is given, but these codes are numbered by the project before entry; a taken code is
+  409 `target.pk: ["conflict"]`, never a renumbered row.
+- **The server checks names on create** (and only on create): `c_inst_type_hz`,
+  `c_inst_type_py`, `c_bi_role_chn` equal to an existing row's after variant-character
+  normalisation, comparing the whole value (`山長/院長` ≠ `院長/山長`) → 409
+  `changes.<col>: ["duplicate_of:<key>=<code>"]`. So there is no client preflight for
+  these two. An update to a duplicate name is not refused upstream.
+- `c_inst_type_py` and `c_bi_role_desc` hold English (with pinyin in brackets) and are
+  stored as sent (no v→ü). The separators inside a name (`、` in `c_inst_type_hz`, `/`
+  in `c_bi_role_chn` — each table's existing convention) are never touched by variant
+  replacement.
+- All five non-key columns are `varchar(255) NULL`.
+- **Read back with `/api/v2/get`**, `person_id` `0`: 200 with `result.row`, or 404.
+- Not the person sub-resource `social_institutions` (`BIOG_INST_DATA`) and not the
+  `social-institution` entity aggregate (§19) — read the separator.
+- A new type is usable at once server-side (including later in the same
+  `batch_mutate`); a new role appears in an already-open person editor only after the
+  page is reloaded.
+
 ## Source citations
 
 - `app/Support/CompositePrimaryKey.php` (`SCHEMAS` const) — authoritative PK schema

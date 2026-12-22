@@ -285,7 +285,8 @@ user how old the build is instead of quietly trusting it.
     **One exception, of capability rather than judgement — and it is narrower than
     "these resources cannot be read".** `/api/v2/get`'s resource table
     (`API.md` §566–581) covers the 13 person resources plus `nianhao` and, since
-    upstream `a9fb97a5`, `entry-code-type-rel` (whose read-back is therefore an
+    upstream `a9fb97a5`, `entry-code-type-rel`, and since `f0ccc772`
+    `social-institution-types` and `biog-inst-codes` (whose read-back is therefore an
     ordinary `/api/v2/get`); anything else
     is `501 目前尚未支援此取得模式`, which is the documented answer there, not a
     failure. So read back through the **public lookups** instead, which several of
@@ -310,7 +311,8 @@ user how old the build is instead of quietly trusting it.
     every code table that can be written — `text-codes` (new `TEXT_CODES` rows),
     `char-variant-map`, and, since 2026-09-11, **`addr-codes`, `addr-belongs-data`,
     `admin-cat-codes` and `office-type-tree`**, and since 2026-11-19
-    **`entry-codes`**, and since 2026-11-20 **`entry-code-type-rel`** — plus the `office`,
+    **`entry-codes`**, and since 2026-11-20 **`entry-code-type-rel`**, and since 2026-12-22
+    **`social-institution-types`** and **`biog-inst-codes`** — plus the `office`,
     `social-institution` and `text-entity` entity aggregates, and `merged-person`. What
     they share is
     **blast radius**: they are global reference data, referenced by potentially tens of
@@ -342,7 +344,7 @@ user how old the build is instead of quietly trusting it.
     regardless — so it recorded nothing the operations log did not already have, in a
     place only this client could read. Do not reintroduce it; if you find a mention in
     an older document, it is stale.
-    Nine such resources are modelled today:
+    Eleven such resources are modelled today:
     **`text-codes`** (create only; `update` is not modelled since the server only allows
     `c_title`, and `delete` is disabled server-side), the three place-name tables opened
     (committed upstream 2026-09-10, pulled and modelled here 2026-09-11) —
@@ -404,12 +406,22 @@ user how old the build is instead of quietly trusting it.
     read-back. Upstream also opens **`delete`** on it — the only code table that
     has one, since nothing references it — and that is **not modelled** yet. See
     `docs/04-field-whitelists.md` §22.
-    The rest (`char-variant-map`, `office-type-tree`, `merged-person`) are still
+    The tenth and eleventh, modelled 2026-12-22 (opened upstream in PR #1411,
+    `f0ccc772`/`640e1567`), are **`social-institution-types`**
+    (`SOCIAL_INSTITUTION_TYPES`) and **`biog-inst-codes`** (`BIOG_INST_CODES`) —
+    create and update, no delete. Here the **code is client-supplied and
+    required** (the project numbers these in advance; a taken code is 409), and
+    the **server itself refuses a duplicate name on create** (409 `duplicate_of`),
+    so there is no client preflight; both are readable through `/api/v2/get`.
+    Not `social-institution` (aggregate) nor `social_institution(s)` (the person
+    sub-resource). See `docs/04-field-whitelists.md` §23.
+    `merged-person` is modelled too (2026-12-17, `person_merge.py`), which makes
+    twelve in all.
+    The rest (`char-variant-map`, `office-type-tree`) are still
     unmodelled, so a staging file naming one
     is rejected as an unknown alias — a safe outcome, but by absence rather than by
-    design — **and by absence only here**: upstream accepts writes for all three
-    (`char_variant_map` create and update, `office-type-tree` create and update,
-    `merged-person` create and delete), and `social-institution` delete and
+    design — **and by absence only here**: upstream accepts writes for both
+    (`char_variant_map` create and update, `office-type-tree` create and update), and `social-institution` delete and
     `text-entity` create/delete, which are not modelled either. So if a task needs one of them, modelling it is the work;
     routing around `models.py` is not.
     **The creatable set grew and is now six tables** (upstream commits dated
@@ -424,7 +436,7 @@ user how old the build is instead of quietly trusting it.
     don't mix it with `text-entity` for the same book — the aggregate's next update
     deletes any edition row it was not sent (API.md 13.2).
     An eighth, **`ENTRY_CODES`** (`entry-codes`, `407a4e02`, 2026-11-19), **is
-    modelled** (see above); upstream API.md §13.3 now counts eight creatable
+    modelled** (see above); upstream API.md §13.3 now counts ten creatable
     tables. The properties below, written for the original six, hold for it too,
     except that it *is* readable through `/api/select/search/entry`, which is
     what its live duplicate check uses. `ENTRY_CODE_TYPE_REL` (API.md §13.2a)
@@ -450,8 +462,9 @@ user how old the build is instead of quietly trusting it.
       *changed* by proposal but not *added to*.
     - **No `/api/v2/get`.** `API.md` §13.2 words this as "no `/api/v2/read`
       definition", but the endpoint is `/api/v2/get` and for these six it answers
-      `501`; among the code tables only `nianhao` and the link table
-      `entry-code-type-rel` have one. `ADDR_CODES` is still
+      `501`; among the code tables only `nianhao`, the link table
+      `entry-code-type-rel`, and (since `f0ccc772`) `social-institution-types` and
+      `biog-inst-codes` have one. `ADDR_CODES` is still
       readable through the public lookups (`/api/select/search/addr`,
       `/api/code/addr`) — which is what makes its duplicate check an ordinary live
       query. The other five have no read surface at all, so take `result.pk` **and**
