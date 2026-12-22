@@ -36,6 +36,7 @@ See AGENTS.md, "Where code goes", for the rule that separates a case from a tool
 | [difangzhi-duplicates](difangzhi-duplicates/) | 166, one per phase per chunk (2026-12-17) | 982 groups merged and verified live; 95 deferred to a newer snapshot; the rest are questions for a human | `docs/02` §*person merge through the API* |
 | [ming-collections-reports](ming-collections-reports/) | 11 (2026-12-18) | all 167 duplicate groups closed (163 merged and verified, 4 already merged by others) and all 7 error items fixed in production; feedback workbook returned | `cases/ming-collections-reports/README.md` |
 | [huiguan-codes](huiguan-codes/) | 1 (2026-12-22) | **complete** — SOCIAL_INSTITUTION_TYPES 7–11 and BIOG_INST_CODES 26–31 in production, verified by `/api/v2/get` | `docs/04` §23 |
+| [qu-reference-texts](qu-reference-texts/) | 1 (2026-12-22) | **complete** — 中國曲學大辭典 72374 and 歷代曲話彙編 72375 in TEXT_CODES, verified | `cases/qu-reference-texts/README.md` |
 
 ## Writing a case README
 
